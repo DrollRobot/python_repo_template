@@ -396,7 +396,7 @@ def test_load_config_fails_loudly_on_a_bad_setting(
 @pytest.mark.unit
 def test_load_config_needs_at_least_one_job(tmp_path: Path) -> None:
     text = EXAMPLE.read_text(encoding="utf-8")
-    start, end = text.index("# One [[job]] table"), text.index("[alert]")
+    start, end = _line_start(text, "[[job]]"), _line_start(text, "[alert]")
     path = tmp_path / "job.toml"
     path.write_text(text[:start] + text[end:], encoding="utf-8")
 
@@ -415,8 +415,21 @@ def test_load_config_refuses_a_single_job_table(tmp_path: Path) -> None:
         container_job.load_config(path)
 
 
+def _line_start(text: str, line: str) -> int:
+    """Return where ``text`` has a line that is exactly ``line``, such as a table header.
+
+    Args:
+        text: The example config.
+        line: The whole line, without its line ending.
+
+    Returns:
+        The index of the line's first character.
+    """
+    return text.index(f"\n{line}\n") + 1
+
+
 def _without_key_vault(text: str) -> str:
-    start, end = text.index("[key_vault]"), text.index("# One [[identity]] table")
+    start, end = _line_start(text, "[key_vault]"), _line_start(text, "[[identity]]")
     return text[:start] + text[end:]
 
 
