@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `new` asks for, so a repo owned by an organization links correctly. Before
   its next `update`, an existing project needs `repo_owner = "<owner>"` under
   `[values]` in `.template.toml`.
+- `AGENTS.RELEASING.md` has agents finish the changelog from its `[Unreleased]`
+  section and confirm the version with you, instead of rebuilding it from the
+  commit log.
 
 ### Fixed
 

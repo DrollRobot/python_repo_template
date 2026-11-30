@@ -70,20 +70,23 @@
    Re-run the test suite as described in [AGENTS.TESTING.md](AGENTS.TESTING.md)
    before continuing.
 
+## Review/Update Documentation
+
 <!-- <template-only feature="mkdocs"> -->
-## Update docs
-```
-uv run mkdocs build --strict          # build docs, fail on warnings
-```
-- Review all .md files in the root of the docs folder for accuracy or any new
-   features that should be added.
-- Don't review or modify files in docs/reference. (built by mkdocs)
-<!-- </template-only> -->
-
-## Review/Update README.md
-
 - If there have been any user-facing changes to the package, review the README.md
-   and consult the user if anything should be added/removed/updated.
+   and all .md files in the root of docs/. Consult the user if anything should be
+   added/removed/updated.
+- Don't review or modify files in docs/reference. (built by mkdocs)
+- Build the docs and fix any warnings:
+   ```
+   uv run mkdocs build --strict          # build docs, fail on warnings
+   ```
+<!-- </template-only> -->
+<!-- <template-only feature="!mkdocs"> -->
+- If there have been any user-facing changes to the package, review the README.md
+   and documentation in docs/, if it exists. Consult the user if anything should be
+   added/removed/updated.
+<!-- </template-only> -->
 
 ## Update CHANGELOG.md
 
@@ -98,34 +101,37 @@ date. Use this format in place of Keep a Changelog's `## [1.2.3] - 2026-01-31`:
 ```
 - `<title>` is a few words naming the release's main changes.
 
-**How to update the changelog before tagging a new release**
+`CHANGELOG.md` follows the writing-changelogs instruction, linked from `~/.claude/CLAUDE.md`.
+Read it before starting.
 
-1. **Find the previous tag** and collect every commit since then:
+**How to finish the changelog before tagging a new release**
+
+1. **Review `[Unreleased]`** against the writing-changelogs instruction. Cut entries that fail
+   its test, merge entries that cover the same change, and shorten entries that hold low-level
+   detail.
+
+2. **Check for missed changes.** List the commits since the last release:
    ```powershell
    $prevTag = git describe --tags --abbrev=0   # most recent tag
-   git log "$prevTag..HEAD" --oneline
+   git log "$prevTag..HEAD" --oneline          # no tag yet: git log --oneline
    ```
+   Add only changes that pass the test and are not already covered. If the audit steps above
+   fixed a vulnerability, add a Security entry.
 
-2. **Break each commit message into individual details**, then evaluate each detail
-   against the three changelog categories:
-   - **Features** -- new or changed functionality a user can invoke (maps to Added,
-     Changed, Deprecated, Removed).
-   - **User-facing bugs** -- something that was broken and is now fixed (maps to Fixed).
-   - **Security** -- vulnerabilities or security-relevant changes (maps to Security).
+3. **Pick the version.** Propose one based on the entries, following Semantic Versioning, and
+   confirm it with the user.
 
-   If a detail does not clearly fit one of those three categories, discard it.
-   Implementation details, refactors, test changes, linting fixes, and documentation
-   updates are not included, unless they're the only notes for that release.
-
-   Collect all surviving details, grouped by category, then use them to build the
-   changelog section.
-
-3. **Prepend** the new release section to `CHANGELOG.md` immediately after the
-   `# Changelog` heading. Use today's date and the version about to be tagged.
-   Do not rewrite or delete any previous releases.
+4. **Turn `[Unreleased]` into the release section:**
+   - Rename its heading to `## [<version>] - <today> - <title>`.
+   - If no entries remain, the section holds one line: "No user-facing changes."
+   - Add a new, empty `## [Unreleased]` heading above it.
+   - Update the link references at the bottom of the file: point `[Unreleased]` at
+     `compare/v<version>...HEAD`, and add a `[<version>]` link comparing the previous tag to
+     `v<version>` (first release: link the `v<version>` tag).
+   - Do not edit any earlier release's section.
 
 ## Commit any remaining files.
 
 ## Prompt user to finish the process.
-- The user will run `push-new-tag-to-main` to update package version, merge to main,
-   create tag, and push.
+- The user will run `push-new-tag-to-main` with the confirmed version to update package
+   version, merge to main, create tag, and push.
