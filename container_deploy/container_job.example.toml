@@ -15,6 +15,9 @@
 # Before the first run, check the package can run unattended: the steps are in
 # docs/container-job.md in the template.
 
+# The version of this file's layout.
+config_format = 2
+
 [shared]
 subscription = "00000000-0000-0000-0000-000000000000"
 location = "eastus2"
@@ -22,11 +25,6 @@ resource_group = "rg-container-jobs"
 # Globally unique, 5 to 50 lowercase letters and digits.
 registry = "acrexamplejobs"
 log_workspace = "log-container-jobs"
-# Address ranges must not overlap networks you may peer with later.
-vnet = "vnet-container-jobs"
-vnet_address_prefix = "10.200.0.0/24"
-subnet = "snet-cae"
-subnet_address_prefix = "10.200.0.0/25"
 environment = "cae-container-jobs"
 
 [ci]

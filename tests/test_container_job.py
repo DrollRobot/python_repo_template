@@ -135,10 +135,6 @@ class FakeAzure:
                     clientId=existing.get("clientId") or str(uuid.uuid4()),
                     tenantId="t",
                 )
-            elif key.rsplit("/", 2)[-2] == "virtualnetworks":
-                # Azure creates a network's subnets as resources of their own.
-                for subnet in properties.get("subnets") or []:
-                    self.add(f"{path}/subnets/{subnet['name']}", subnet)
             properties.setdefault("provisioningState", "Succeeded")
             if "/workspaces/" in key:
                 properties["customerId"] = "customer-id"
@@ -186,7 +182,7 @@ def _planner(
     )
 
 
-def _vault(azure: FakeAzure, config: container_job.Config, *, deny: bool = True) -> str:
+def _vault(azure: FakeAzure, config: container_job.Config, *, deny: bool = False) -> str:
     vault = config.key_vault
     assert vault is not None
     path = (
@@ -337,6 +333,18 @@ def test_the_example_config_loads(config: container_job.Config) -> None:
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
+        (
+            # A version 1 file: the version is reported, not the key version 2 dropped.
+            "config_format = 2\n\n[shared]\n",
+            "[shared]\nvnet = 'vnet-container-jobs'\n",
+            r"has no config_format, and this script reads only config_format = 2\. "
+            r"Update the file to config_format = 2\.",
+        ),
+        ("config_format = 2\n", "config_format = 1\n", r"config_format = 1, .*Update the file"),
+        ("config_format = 2\n", "config_format = 3\n", r"config_format = 3, .*newer copy"),
+        ("config_format = 2\n", "config_format = 0\n", r"positive whole number, not 0\."),
+        ("config_format = 2\n", "config_format = true\n", r"positive whole number, not True"),
+        ("config_format = 2\n", "config_format = '2'\n", r"positive whole number, not '2'"),
         ("timeout = 600\n", "", r"\[job 1\] is missing timeout"),
         ("timeout = 600\n", "timeout = 600\ncolour = 'blue'\n", r"unknown key\(s\) colour"),
         ("cpu = 0.5\n", "cpu = 'lots'\n", r"\[job 2\]\.cpu"),
@@ -570,7 +578,6 @@ def test_an_empty_subscription_gets_everything_in_dependency_order(
         return next(i for i, what in enumerate(whats) if what.startswith(prefix))
 
     assert first("register resource provider Microsoft.App") < first("resource group")
-    assert first("virtual network") < first("Container Apps environment")
     assert first("Container Apps environment") < first("job job-example-daily")
     assert first("registry acrexamplejobs") < first("managed identity id-example-daily")
     assert first("managed identity id-example-daily") < first(
@@ -580,8 +587,7 @@ def test_an_empty_subscription_gets_everything_in_dependency_order(
     assert first("job job-example-weekly") < first(
         "role Container Apps Jobs Contributor on job job-example-weekly for id-example-ci"
     )
-    assert first("Key Vault kv-example") < first("job job-example-daily")
-    assert {c.kind for c in plan.changes} == {"create", "update"}
+    assert {c.kind for c in plan.changes} == {"create"}
 
     container_job.apply(plan)
 
@@ -956,36 +962,50 @@ def test_a_changed_repo_variable_is_set_back(config: container_job.Config) -> No
 
 
 @pytest.mark.integration
-def test_the_vault_rule_keeps_existing_rules(config: container_job.Config) -> None:
-    azure, _, vault_path = _built(config)
-
-    acls = azure.resources[vault_path.lower()]["properties"]["networkAcls"]
-    assert acls["ipRules"] == [{"value": "203.0.113.7"}]
-    assert [rule["id"].rsplit("/", 1)[-1] for rule in acls["virtualNetworkRules"]] == ["snet-cae"]
-
-
-@pytest.mark.integration
-def test_an_open_vault_gets_no_rule(config: container_job.Config) -> None:
+def test_a_missing_vault_stops_the_run(config: container_job.Config) -> None:
     azure, github = FakeAzure(), FakeGitHub()
-    _vault(azure, config, deny=False)
 
-    plan = _planner(config, azure, github).plan_all()
+    with pytest.raises(container_job.AzureError, match=r"Key Vault kv-example does not exist"):
+        _planner(config, azure, github).plan_all()
 
-    assert not any(c.what.startswith("Key Vault") for c in plan.changes)
+
+# region environment
+
+
+def _environment(azure: FakeAzure, config: container_job.Config) -> dict[str, Any]:
+    return _resource(azure, config, "Microsoft.App/managedEnvironments", config.shared.environment)
 
 
 @pytest.mark.integration
-def test_an_existing_subnet_without_the_vault_endpoint_is_reported_not_changed(
+@pytest.mark.acceptance
+def test_a_new_environment_is_on_azures_default_network_with_public_access_off(
     config: container_job.Config,
 ) -> None:
-    azure, github, _ = _built(config)
-    subnet = next(r for k, r in azure.resources.items() if k.endswith("/subnets/snet-cae"))
-    subnet["properties"]["serviceEndpoints"] = []
+    azure, github = FakeAzure(), FakeGitHub()
+    azure.unregistered = {"Microsoft.Network"}
+    _vault(azure, config)
 
     plan = _planner(config, azure, github).plan_all()
+    container_job.apply(plan)
 
-    assert plan.changes == []
-    assert any("Microsoft.KeyVault service endpoint" in note for note in plan.notes)
+    assert (
+        "create",
+        "Container Apps environment cae-container-jobs (Azure's default network, public "
+        "network access off)",
+    ) in _changes(plan)
+    properties = _environment(azure, config)["properties"]
+    assert "vnetConfiguration" not in properties
+    assert properties["publicNetworkAccess"] == "Disabled"
+    assert properties["workloadProfiles"] == [
+        {"name": "Consumption", "workloadProfileType": "Consumption"}
+    ]
+    assert properties["appLogsConfiguration"]["logAnalyticsConfiguration"] == {
+        "customerId": "customer-id",
+        "sharedKey": "shared-key",
+    }
+    # Nothing on a network of its own: no network resources, and no network provider.
+    assert not [path for path in azure.resources if "/microsoft.network/" in path]
+    assert azure.unregistered == {"Microsoft.Network"}
 
 
 # region client

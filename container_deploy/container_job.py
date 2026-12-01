@@ -10,12 +10,11 @@ before changing anything. ``--dry-run`` lists the differences and stops.
 What it manages, in order:
 
 1. Shared resources (resource providers, resource group, registry, Log Analytics
-   workspace, virtual network and subnet, Container Apps environment): created when
-   missing. Existing ones are never changed, since some of their settings can't change
-   in place; differences that matter are reported.
-2. The identities the jobs run as: the right to pull the repo's image and no other, Key
-   Vault Secrets User on exactly the secrets listed for each, and the vault's network
-   rule for the environment's subnet.
+   workspace, Container Apps environment): created when missing. Existing ones are
+   never changed, since some of their settings can't change in place; differences that
+   matter are reported.
+2. The identities the jobs run as: the right to pull the repo's image and no other, and
+   Key Vault Secrets User on exactly the secrets listed for each.
 3. The jobs: schedule, arguments, environment variables, CPU, memory, timeout. Every job
    runs the repo's one image. A new job starts on the image the repo's other jobs run,
    or on Microsoft's public quickstart image when there is none yet; after that the
@@ -27,6 +26,11 @@ What it manages, in order:
 5. The repo variables the image workflow reads.
 6. The failed-run alerts, one per job, and the email they go to.
 7. Jobs, alert rules and identities the file no longer lists: removed.
+
+The environment runs on Azure's default network, not on a virtual network of your own.
+Azure bills a load balancer for every environment on your own virtual network, and jobs
+don't need one. Public network access to the environment is off, since jobs take no
+inbound requests.
 
 The resource group is shared with other repos' jobs, so every job, alert rule and
 identity this script manages carries the tag ``container-job-repository``, set to the
@@ -43,6 +47,9 @@ and a run stops at an existing registry that is not.
 It signs in through the Azure CLI (``az login``) and the GitHub CLI (``gh auth
 login``). Granting roles needs Owner or User Access Administrator rights. See
 ``container_job.example.toml`` for every setting.
+
+The file states the version of its layout in ``config_format``. A run stops at a file of
+another version.
 
 With no config path given, it reads ``container_job.toml`` from this script's folder,
 ``container_deploy/``, where the repo commits it. When that file is absent, it reads
@@ -87,14 +94,20 @@ DEFAULT_CONFIGS = (
     _HERE.parent / ".local" / "container_deploy" / CONFIG_NAME,
 )
 
+# The version of the config file's layout. A file states it in config_format, and a file
+# without config_format is version 1. A run stops at a file of any other version, since an
+# older file can describe resources this script no longer manages. Raise the number whenever
+# an existing file must change to keep working.
+CONFIG_FORMAT = 2
+
 # ARM API versions, one per resource type this script touches.
 API_PROVIDERS = "2021-04-01"
 API_RESOURCE_GROUPS = "2021-04-01"
 API_REGISTRIES = "2025-11-01"
 API_WORKSPACES = "2023-09-01"
 API_WORKSPACE_KEYS = "2020-08-01"
-API_NETWORK = "2024-01-01"
-API_CONTAINER_APPS = "2024-03-01"
+# The first stable version with an environment's publicNetworkAccess; older ones ignore it.
+API_CONTAINER_APPS = "2025-07-01"
 API_IDENTITIES = "2023-01-31"
 API_ROLES = "2022-04-01"
 API_VAULTS = "2023-07-01"
@@ -108,7 +121,6 @@ PROVIDERS = (
     "Microsoft.ContainerRegistry",
     "Microsoft.Insights",
     "Microsoft.ManagedIdentity",
-    "Microsoft.Network",
     "Microsoft.OperationalInsights",
 )
 
@@ -141,8 +153,7 @@ ROLE_SECRETS_USER = "Key Vault Secrets User"
 ROLE_IDENTITY_OPERATOR = "Managed Identity Operator"
 ROLE_JOBS_CONTRIBUTOR = "Container Apps Jobs Contributor"
 
-# How long and how often to wait for a resource to finish provisioning. A Container
-# Apps environment on a virtual network can take 20 minutes.
+# How long and how often to wait for a resource to finish provisioning.
 WAIT_TIMEOUT_SECONDS = 45 * 60
 WAIT_INTERVAL_SECONDS = 15
 
@@ -316,10 +327,6 @@ class Shared:
     resource_group: str
     registry: str
     log_workspace: str
-    vnet: str
-    vnet_address_prefix: str
-    subnet: str
-    subnet_address_prefix: str
     environment: str
 
 
@@ -618,6 +625,33 @@ def find_config(candidates: Sequence[Path]) -> Path:
     return found[0]
 
 
+def _check_format(raw: dict[str, Any], path: Path) -> None:
+    """Stop unless the file at *path* is in the layout version this script reads.
+
+    Args:
+        raw: The parsed document.
+        path: The file, for messages.
+
+    Raises:
+        ConfigError: If ``config_format`` isn't a positive whole number, or isn't
+            ``CONFIG_FORMAT``. A file without ``config_format`` is version 1.
+    """
+    found = raw.get("config_format", 1)
+    # bool is a subclass of int, so isinstance() would take config_format = true.
+    if type(found) is not int or found < 1:
+        raise ConfigError(f"config_format must be a positive whole number, not {found!r}.")
+    if found == CONFIG_FORMAT:
+        return
+    stated = f"config_format = {found}" if "config_format" in raw else "no config_format"
+    if found < CONFIG_FORMAT:
+        fix = f"Update the file to config_format = {CONFIG_FORMAT}."
+    else:
+        fix = "Bring in the newer copy of this script from the template."
+    raise ConfigError(
+        f"{path} has {stated}, and this script reads only config_format = {CONFIG_FORMAT}. {fix}"
+    )
+
+
 def load_config(path: Path) -> Config:
     """Read and validate the config file at *path*.
 
@@ -628,8 +662,9 @@ def load_config(path: Path) -> Config:
         The parsed config.
 
     Raises:
-        ConfigError: If the file is missing or malformed, a setting is missing, unknown,
-            or of the wrong type, or the jobs and identities don't fit together.
+        ConfigError: If the file is missing or malformed, is in another layout version,
+            a setting is missing, unknown, or of the wrong type, or the jobs and
+            identities don't fit together.
     """
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -638,8 +673,13 @@ def load_config(path: Path) -> Config:
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
 
+    # The version first: a file of another version can have keys this script doesn't know.
+    _check_format(raw, path)
     _check_keys(
-        raw, "the top level", {"shared", "ci", "identity", "job", "alert", "github"}, {"key_vault"}
+        raw,
+        "the top level",
+        {"config_format", "shared", "ci", "identity", "job", "alert", "github"},
+        {"key_vault"},
     )
 
     shared_t = _table(raw, "shared")
@@ -1117,8 +1157,6 @@ class Planner:
             f"{self.rg_id}/providers/Microsoft.OperationalInsights/workspaces/"
             f"{shared.log_workspace}"
         )
-        self.vnet_id = f"{self.rg_id}/providers/Microsoft.Network/virtualNetworks/{shared.vnet}"
-        self.subnet_id = f"{self.vnet_id}/subnets/{shared.subnet}"
         self.environment_id = (
             f"{self.rg_id}/providers/Microsoft.App/managedEnvironments/{shared.environment}"
         )
@@ -1425,65 +1463,13 @@ class Planner:
                 ),
             )
 
-        subnet_body = {
-            "name": shared.subnet,
-            "properties": {
-                "addressPrefix": shared.subnet_address_prefix,
-                "delegations": [
-                    {
-                        "name": "Microsoft.App.environments",
-                        "properties": {"serviceName": "Microsoft.App/environments"},
-                    }
-                ],
-                "serviceEndpoints": [{"service": "Microsoft.KeyVault"}],
-            },
-        }
-        vnet = self.arm.get(self.vnet_id, API_NETWORK)
-        if vnet is None:
+        if self.arm.get(self.environment_id, API_CONTAINER_APPS) is None:
             self._add(
                 "create",
-                f"virtual network {shared.vnet} ({shared.vnet_address_prefix}) with subnet "
-                f"{shared.subnet} ({shared.subnet_address_prefix})",
-                lambda: self._create_and_wait(
-                    self.vnet_id,
-                    API_NETWORK,
-                    {
-                        "location": location,
-                        "properties": {
-                            "addressSpace": {"addressPrefixes": [shared.vnet_address_prefix]},
-                            "subnets": [subnet_body],
-                        },
-                    },
-                ),
-            )
-        else:
-            subnet = self.arm.get(self.subnet_id, API_NETWORK)
-            if subnet is None:
-                self._add(
-                    "create",
-                    f"subnet {shared.subnet} ({shared.subnet_address_prefix})",
-                    lambda: self._create_and_wait(self.subnet_id, API_NETWORK, subnet_body),
-                )
-            else:
-                self._note_subnet(subnet)
-
-        environment = self.arm.get(self.environment_id, API_CONTAINER_APPS)
-        if environment is None:
-            self._add(
-                "create",
-                f"Container Apps environment {shared.environment} on {shared.subnet}",
+                f"Container Apps environment {shared.environment} (Azure's default network, "
+                "public network access off)",
                 self._create_environment,
-                "can take 20 minutes",
             )
-        else:
-            actual_subnet = (
-                (environment.get("properties") or {}).get("vnetConfiguration") or {}
-            ).get("infrastructureSubnetId")
-            if not _same(actual_subnet, self.subnet_id):
-                self.plan.notes.append(
-                    f"environment {shared.environment} is on subnet {actual_subnet}, not "
-                    f"{shared.subnet}; an environment can't move, so it is left as it is."
-                )
 
     def _check_registry_mode(self, registry: dict[str, Any]) -> None:
         """Stop the run at a registry that can't limit a role to one image name.
@@ -1509,29 +1495,6 @@ class Planner:
             f"{shared.resource_group} --role-assignment-mode rbac-abac"
         )
 
-    def _note_subnet(self, subnet: dict[str, Any]) -> None:
-        """Report what an existing subnet lacks that the environment and vault need.
-
-        Args:
-            subnet: The subnet resource.
-        """
-        properties = subnet.get("properties") or {}
-        delegations = {
-            str((d.get("properties") or {}).get("serviceName", "")).lower()
-            for d in properties.get("delegations") or []
-        }
-        endpoints = {
-            str(e.get("service", "")).lower() for e in properties.get("serviceEndpoints") or []
-        }
-        name = self.config.shared.subnet
-        if "microsoft.app/environments" not in delegations:
-            self.plan.notes.append(f"subnet {name} is not delegated to Microsoft.App/environments.")
-        if "microsoft.keyvault" not in endpoints:
-            self.plan.notes.append(
-                f"subnet {name} has no Microsoft.KeyVault service endpoint, so a firewalled "
-                "vault can't allow it."
-            )
-
     def _register(self, provider_path: str) -> None:
         """Register a resource provider and wait until it is registered.
 
@@ -1549,7 +1512,10 @@ class Planner:
             self.sleep(WAIT_INTERVAL_SECONDS)
 
     def _create_environment(self) -> None:
-        """Create the Container Apps environment on the subnet, logging to the workspace."""
+        """Create the Container Apps environment, logging to the workspace.
+
+        It runs on Azure's default network, with public network access off.
+        """
         workspace = self.arm.get(self.workspace_id, API_WORKSPACES)
         if workspace is None:
             raise AzureError(f"{self.workspace_id} does not exist.")
@@ -1563,10 +1529,7 @@ class Planner:
                     "workloadProfiles": [
                         {"name": WORKLOAD_PROFILE, "workloadProfileType": WORKLOAD_PROFILE}
                     ],
-                    "vnetConfiguration": {
-                        "infrastructureSubnetId": self.subnet_id,
-                        "internal": False,
-                    },
+                    "publicNetworkAccess": "Disabled",
                     "appLogsConfiguration": {
                         "destination": "log-analytics",
                         "logAnalyticsConfiguration": {
@@ -1707,7 +1670,7 @@ class Planner:
         self.arm.send("PUT", path, API_ROLES, {"properties": properties})
 
     def plan_identities(self) -> None:
-        """Plan each identity the jobs run as, its roles, and the vault's network rule."""
+        """Plan each identity the jobs run as, and its roles."""
         vault = self.config.key_vault
         for identity in self.config.identities:
             identity_id = self._identity_path(identity.name)
@@ -1729,42 +1692,8 @@ class Planner:
                     )
                 )
             self._plan_roles(identity_id, identity.name, exists, desired, managed)
-        if vault is not None:
-            self._plan_vault_rule(vault)
-
-    def _plan_vault_rule(self, vault: KeyVault) -> None:
-        """Plan the vault firewall rule allowing the environment's subnet.
-
-        Args:
-            vault: The vault settings.
-        """
-        resource = self.arm.get(self.vault_id, API_VAULTS)
-        if resource is None:
+        if vault is not None and self.arm.get(self.vault_id, API_VAULTS) is None:
             raise AzureError(f"Key Vault {vault.name} does not exist in {vault.resource_group}.")
-        acls = (resource.get("properties") or {}).get("networkAcls") or {}
-        if str(acls.get("defaultAction", "Allow")).lower() != "deny":
-            return
-        rules = acls.get("virtualNetworkRules") or []
-        if any(_same(rule.get("id"), self.subnet_id) for rule in rules):
-            return
-
-        def add_rule() -> None:
-            current = self.arm.get(self.vault_id, API_VAULTS) or {}
-            current_acls = (current.get("properties") or {}).get("networkAcls") or {}
-            new_rules = [*(current_acls.get("virtualNetworkRules") or []), {"id": self.subnet_id}]
-            self.arm.send(
-                "PATCH",
-                self.vault_id,
-                API_VAULTS,
-                {"properties": {"networkAcls": {**current_acls, "virtualNetworkRules": new_rules}}},
-            )
-
-        self._add(
-            "update",
-            f"Key Vault {vault.name}: allow subnet {self.config.shared.subnet}",
-            add_rule,
-            "its firewall denies by default; existing rules are kept",
-        )
 
     def _job_body(self, job: Job, image: str, current: dict[str, Any] | None) -> dict[str, Any]:
         """Return a job as the config describes it, running *image*.

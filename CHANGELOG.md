@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repo's resource.
 - Dependabot assigns its pull requests to your GitHub user, so you are
   notified of each one.
+- `container_job`: `container_job.toml` states the version of its layout in
+  `config_format`. The script stops at a file of another version, before it
+  changes anything.
 
 ### Changed
 
@@ -46,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the image workflow reads the repo variable
   `CONTAINER_APP_JOBS`, every job's name, in place of `CONTAINER_APP_JOB`.
   `container_deploy/container_job.py` sets it.
+- **Breaking:** `container_job`: the Container Apps environment runs on Azure's
+  default network, with public network access off, so Azure bills no load
+  balancer or public IP address for it. To move a project's jobs: in
+  `container_job.toml`, add `config_format = 2`, delete `vnet`,
+  `vnet_address_prefix`, `subnet` and `subnet_address_prefix`, and set
+  `environment` to a new name. Set the Key Vault's firewall to allow all
+  networks. Delete the jobs, run the script to create them in the new
+  environment, and put each job back on its image. Delete the old environment
+  and virtual network once no project's jobs run in it.
 - CI installs the newest uv that meets `required-version` in `pyproject.toml`,
   in place of a pinned 0.13.x.
 - `tests/test_unwanted_strings.py` scans only the files git would commit.
