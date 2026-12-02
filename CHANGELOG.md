@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `container_job`: `container_job.toml` states the version of its layout in
   `config_format`. The script stops at a file of another version, before it
   changes anything.
+- A `<template-only>` block can depend on a project's value, such as its
+  Python version: `<template-only python="3.15|all-supported">`.
 
 ### Changed
 

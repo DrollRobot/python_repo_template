@@ -370,13 +370,23 @@ def test_marker_on_comment_syntaxes(line: str) -> None:
     assert ts.marker_on(line) == ("open", None)
 
 
+def feature_tag(expr: str) -> ts.Condition:
+    return ts.Condition("feature", expr)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ('# <template-only feature="docs">', ("open", "docs")),
-        ('# <template-only feature="!docs">', ("open", "!docs")),
-        ('# <template-only feature="a|!b|c">', ("open", "a|!b|c")),
+        ('# <template-only feature="docs">', ("open", feature_tag("docs"))),
+        ('# <template-only feature="!docs">', ("open", feature_tag("!docs"))),
+        ('# <template-only feature="a|!b|c">', ("open", feature_tag("a|!b|c"))),
+        ('# <template-only python="3.15">', ("open", ts.Condition("python", "3.15"))),
+        (
+            '# <template-only python="3.15|all-supported">',
+            ("open", ts.Condition("python", "3.15|all-supported")),
+        ),
+        ('# <template-only features="x">', ("open", ts.Condition("features", "x"))),
         ("<!-- </template-only> -->", ("close", None)),
         ("See `<template-only>` for markers", None),
         ("- wrap it in <template-only> markers", None),
@@ -388,10 +398,23 @@ def test_marker_on_comment_syntaxes(line: str) -> None:
         ('# <template-only feature="a|">', None),
         ('# <template-only feature="|a">', None),
         ('# <template-only feature="a||b">', None),
+        ('# <template-only python="">', None),
+        ('# <template-only python="3.15|">', None),
+        ('# <template-only python="!3.15">', None),
+        ('# <template-only python="3 15">', None),
+        ('# <template-only 1python="3.15">', None),
+        ('# <template-only feature="docs" python="3.15">', None),
     ],
 )
-def test_marker_on(line: str, expected: tuple[str, str | None] | None) -> None:
+def test_marker_on(line: str, expected: tuple[str, ts.Condition | None] | None) -> None:
     assert ts.marker_on(line) == expected
+
+
+@pytest.mark.unit
+def test_condition_terms_and_str() -> None:
+    tag = ts.Condition("python", "3.15|all-supported")
+    assert tag.terms == ["3.15", "all-supported"]
+    assert str(tag) == 'python="3.15|all-supported"'
 
 
 @pytest.mark.unit
@@ -411,7 +434,26 @@ def test_marker_on(line: str, expected: tuple[str, str | None] | None) -> None:
     ],
 )
 def test_block_kept(feature: str | None, enabled: set[str], kept: bool) -> None:
-    assert ts.block_kept(feature, frozenset(enabled)) is kept
+    tag = feature_tag(feature) if feature else None
+    assert ts.block_kept(tag, frozenset(enabled), {}) is kept
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("values", "kept"),
+    [
+        ({"python": "3.15"}, True),
+        ({"python": "all-supported"}, True),
+        ({"python": "3.13"}, False),
+        ({"python": "3.150"}, False),
+        ({}, False),
+        # new has not asked for the values yet: keep the block, so its tokens count.
+        (None, True),
+    ],
+)
+def test_block_kept_by_value(values: dict[str, str] | None, kept: bool) -> None:
+    tag = ts.Condition("python", "3.15|all-supported")
+    assert ts.block_kept(tag, frozenset({"python"}), values) is kept
 
 
 @pytest.mark.unit
@@ -420,9 +462,20 @@ def test_apply_markers() -> None:
         "a\n# <template-only>\nb\n# </template-only>\nc\n"
         '# <template-only feature="x">\nd\n# </template-only>\n'
     )
-    assert ts.apply_markers(text, frozenset(), where="t")[0] == "a\nc\n"
-    assert ts.apply_markers(text, frozenset({"x"}), where="t")[0] == "a\nc\nd\n"
-    assert ts.apply_markers(text, None, where="t") == (text, {"x"})
+    assert ts.apply_markers(text, frozenset(), {}, where="t")[0] == "a\nc\n"
+    assert ts.apply_markers(text, frozenset({"x"}), {}, where="t")[0] == "a\nc\nd\n"
+    assert ts.apply_markers(text, None, None, where="t") == (text, {feature_tag("x")})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("python", "expected"),
+    [("3.15", "a\n\nb\n\nc\n"), ("3.13", "a\n\nc\n"), (None, "a\n\nb\n\nc\n")],
+)
+def test_apply_markers_value_block(python: str | None, expected: str) -> None:
+    text = 'a\n\n# <template-only python="3.15">\nb\n# </template-only>\n\nc\n'
+    values = None if python is None else {"python": python}
+    assert ts.apply_markers(text, frozenset(), values, where="t")[0] == expected
 
 
 @pytest.mark.unit
@@ -456,7 +509,7 @@ def test_apply_markers() -> None:
     ],
 )
 def test_apply_markers_blocks(text: str, enabled: set[str], expected: str) -> None:
-    assert ts.apply_markers(text, frozenset(enabled), where="t")[0] == expected
+    assert ts.apply_markers(text, frozenset(enabled), {}, where="t")[0] == expected
 
 
 @pytest.mark.unit
@@ -464,8 +517,10 @@ def test_apply_markers_reports_tags() -> None:
     text = (
         '# <template-only feature="!x">\nb\n# </template-only>\n'
         '# <template-only feature="y|z">\n# </template-only>\n'
+        '# <template-only python="3.15">\n# </template-only>\n'
     )
-    assert ts.apply_markers(text, None, where="t") == (text, {"!x", "y|z"})
+    tags = {feature_tag("!x"), feature_tag("y|z"), ts.Condition("python", "3.15")}
+    assert ts.apply_markers(text, None, None, where="t") == (text, tags)
 
 
 @pytest.mark.unit
@@ -479,7 +534,7 @@ def test_apply_markers_reports_tags() -> None:
 )
 def test_apply_markers_unbalanced(bad: str) -> None:
     with pytest.raises(ts.ConfigError):
-        ts.apply_markers(bad, frozenset(), where="t")
+        ts.apply_markers(bad, frozenset(), {}, where="t")
 
 
 @pytest.mark.unit
@@ -774,7 +829,7 @@ def test_unknown_key(fx: Fixture) -> None:
 @pytest.mark.parametrize(
     ("value", "message"),
     [
-        ("5", "manifest_format = 5, but this tool reads formats up to 4"),
+        ("6", "manifest_format = 6, but this tool reads formats up to 5"),
         ("0", "positive integer"),
         ("true", "positive integer"),
         ('"2"', "positive integer"),
@@ -787,13 +842,13 @@ def test_bad_format(fx: Fixture, value: str, message: str) -> None:
 
 @pytest.mark.integration
 def test_newer_format_is_refused_before_its_keys(fx: Fixture) -> None:
-    # A format-5 manifest with a key this tool has never heard of: the number is what's reported.
+    # A format-6 manifest with a key this tool has never heard of: the number is what's reported.
     fx.set_manifest(
-        MANIFEST.replace("manifest_format = 2", "manifest_format = 5") + "\n[future]\nx = 1\n"
+        MANIFEST.replace("manifest_format = 2", "manifest_format = 6") + "\n[future]\nx = 1\n"
     )
     code, _out, err = fx.validate()
     assert code == 2, err
-    assert "reads formats up to 4" in err
+    assert "reads formats up to 5" in err
     assert "unknown key" not in err
 
 
@@ -1753,6 +1808,102 @@ def test_update_across_a_version_bump_keeps_the_pinned_version(fxv: Fixture) -> 
     assert code == 0, err
     assert fxv.read("ci.yml") == 'name: ci\nmatrix:\n  python: ["3.12"]\nrun: test -x\n'
     assert fxv.read(".python-version") == "3.12\n"
+
+
+# ---------------------------------------------------------------------------
+# Value markers: blocks kept by a project's value (format 5)
+# ---------------------------------------------------------------------------
+
+# The versions template in format 5, with a setting that only projects on its own
+# Python, or on every supported one, get.
+MANIFEST_VALUE_MARKERS = MANIFEST_VERSIONS.replace("manifest_format = 3", "manifest_format = 5")
+BUILD_FIX = "[tool.build]\nfix = true\n"
+PYPROJECT_VALUE_BLOCK = (
+    '[project]\nrequires-python = "==3.14.*"\n\n'
+    f'# <template-only python="3.14|all-supported">\n{BUILD_FIX}# </template-only>\n\n'
+    '[tool.mypy]\npython_version = "3.14"\n'
+)
+FILES_VALUE_MARKERS = {**FILES_VERSIONS, "pyproject.toml": PYPROJECT_VALUE_BLOCK}
+
+
+@pytest.fixture
+def fxm(tmp_path: Path) -> Fixture:
+    return Fixture(tmp_path, MANIFEST_VALUE_MARKERS, FILES_VALUE_MARKERS)
+
+
+@pytest.mark.integration
+def test_validate_value_markers(fxm: Fixture) -> None:
+    code, _out, err = fxm.validate()
+    assert code == 0, err
+
+
+@pytest.mark.integration
+def test_value_markers_need_format_5(fxm: Fixture) -> None:
+    fxm.set_manifest(MANIFEST_VALUE_MARKERS.replace("manifest_format = 5", "manifest_format = 4"))
+    assert_rejected(fxm, 'pyproject.toml: value markers (key="value") need manifest_format = 5')
+
+
+@pytest.mark.integration
+def test_validate_rejects_a_value_marker_naming_no_token_key(fxm: Fixture) -> None:
+    fxm.edit_template("pyproject.toml", PYPROJECT_VALUE_BLOCK.replace("python=", "pythn="))
+    assert_rejected(fxm, "names an undeclared value key: pythn")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("value", "kept"), [(None, True), ("3.12", False), ("all-supported", True)]
+)
+def test_new_keeps_a_value_block_only_for_the_listed_values(
+    fxm: Fixture, value: str | None, kept: bool
+) -> None:
+    extra = ("--set", f"python={value}") if value else ()
+    code, _out, err = run("--template", fxm.template, "new", fxm.child, "-y", *extra)
+    assert code == 0, err
+    text = fxm.read("pyproject.toml")
+    assert (BUILD_FIX in text) is kept
+    assert "template-only" not in text
+    assert "\n\n\n" not in text  # a dropped block leaves one blank line, not two
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("value", "kept"), [(None, True), ("3.12", False)])
+def test_update_drops_a_block_that_gains_a_value_marker(
+    fxv: Fixture, value: str | None, kept: bool
+) -> None:
+    # The setting first ships to every project. Then the template ties it to its
+    # own Python: a project on another version loses it at its next update.
+    unmarked = re.sub(r"# </?template-only.*\n", "", PYPROJECT_VALUE_BLOCK)
+    fxv.edit_template("pyproject.toml", unmarked)
+    extra = ("--set", f"python={value}") if value else ()
+    code, _out, err = run("--template", fxv.template, "new", fxv.child, "-y", *extra)
+    assert code == 0, err
+    fxv.child_commit()
+    assert BUILD_FIX in fxv.read("pyproject.toml")
+    write(fxv.template, "template.toml", MANIFEST_VALUE_MARKERS)
+    write(fxv.template, "pyproject.toml", PYPROJECT_VALUE_BLOCK)
+    fxv.template_commit("tie the setting to python 3.14")
+    code, _out, err = fxv.update()
+    assert code == 0, err
+    assert (BUILD_FIX in fxv.read("pyproject.toml")) is kept
+
+
+@pytest.mark.integration
+def test_new_asks_for_a_key_only_a_value_marker_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No python literal ships, so only the marker makes new ask for python. The
+    # block's own tokens are asked for too: new asks before it knows the answer.
+    manifest = (
+        'manifest_format = 5\nexclude = ["template.toml"]\n\n[tokens]\n'
+        '"3.14" = "python"\n"<HOLDER>" = "holder"\n\n[base]\nmanaged = ["notes.txt"]\n'
+    )
+    notes = 'top\n# <template-only python="3.14">\nby <HOLDER>\n# </template-only>\n'
+    fx = Fixture(tmp_path, manifest, {"notes.txt": notes})
+    ask = tty(monkeypatch, ["Jane", "3.13"])
+    code, _out, err = run("--template", fx.template, "new", fx.child)
+    assert code == 0, err
+    assert [c.args[0].split(" ", 1)[0] for c in ask.call_args_list] == ["holder", "python"]
+    assert fx.read("notes.txt") == "top\n"
 
 
 # ---------------------------------------------------------------------------

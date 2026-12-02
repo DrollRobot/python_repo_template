@@ -37,8 +37,10 @@ from it and keeps them in sync, as `template.toml` directs.
   to. `validate` fails on an unclassified file.
 - Anything that must not reach projects goes in a template-only block: a
   marker line holding only the tag (`<template-only>`, or
-  `<template-only feature="x">` to tie it to a feature) in the file's comment
-  syntax, closed by `</template-only>`. Blocks do not nest. Every file must
+  `<template-only feature="x">` to tie it to a feature, or
+  `<template-only python="3.15|all-supported">` to tie it to the values of a
+  `[tokens]` key) in the file's comment syntax, closed by `</template-only>`.
+  Blocks do not nest. Every file must
   stay valid, and the template must keep working, with the markers in place.
 - `python_repo_template`, `python-repo-template` and `DrollRobot` are tokens:
   every occurrence is replaced by the project's own value. Do not write them

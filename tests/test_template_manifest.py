@@ -339,6 +339,8 @@ def test_real_template_python_versions(real_template: Path, python: str | None) 
     pyproject = tomllib.loads((project / "pyproject.toml").read_text())
     assert pyproject["project"]["requires-python"] == requires
     assert pyproject["tool"]["mypy"]["python_version"] == dev
+    # PyYAML's build setting reaches only the projects whose CI runs the newest Python.
+    assert ("extra-build-variables" in pyproject["tool"]["uv"]) is (newest in matrix)
     assert (project / ".python-version").read_text() == f"{dev}\n"
     assert (
         f"python: {matrix}".replace("'", '"') in (project / ".github/workflows/ci.yml").read_text()

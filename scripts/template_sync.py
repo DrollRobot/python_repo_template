@@ -37,8 +37,10 @@ Template text is normalised before it is compared with, copied to, or merged
 into a child: ``<template-only>`` blocks are stripped (always; or, when tagged
 ``feature="x"``, only when the child declined feature x, and when tagged
 ``feature="!x"``, only when it took it; ``feature="x|y"`` keeps the block when
-any listed term holds), and each ``[tokens]`` literal is replaced by the
-child's value, in contents and paths. A token may derive its replacement from
+any listed term holds; a tag that names a ``[values]`` key instead,
+``python="3.15|all-supported"``, keeps the block when the child's value for
+that key is one of those listed), and each ``[tokens]`` literal is replaced by
+the child's value, in contents and paths. A token may derive its replacement from
 the value (``transform = "snake"``, ``"kebab"`` or ``"upper"``), so one value
 feeds several spellings; may place it in surrounding text (``format``), which
 may hold other keys' values too (``"{github_user}/{}"``); may map
@@ -97,7 +99,8 @@ CHILD_CONFIG_PATHS = (CHILD_CONFIG_NAME, f"{LOCAL_DIR}/{CHILD_CONFIG_NAME}")
 #      and options; any-of markers, <template-only feature="a|b">; [new] bootstrap
 #      and next_steps
 #   4  token formats that name other value keys, format = "{github_user}/{}"
-MANIFEST_FORMAT = 4
+#   5  value markers, <template-only python="3.15|all-supported">: kept by a child's value
+MANIFEST_FORMAT = 5
 STRATEGIES = ("managed", "merge", "seed")
 RULE_KINDS = (*STRATEGIES, "exclude")
 CHILD_STRATEGIES = (*STRATEGIES, "ignore")
@@ -335,59 +338,97 @@ def submodule_entries(root: Path) -> list[tuple[str, str, str]]:
 # Normalisation: <template-only> markers and tokens
 # ---------------------------------------------------------------------------
 
+# The tag attribute of a feature marker. Any other attribute names a [values] key.
+FEATURE_ATTR = "feature"
 _FEATURE_TERM = r"!?[A-Za-z_][A-Za-z0-9_]*"
+# One value a value marker lists: a version, an alias name, ...
+_VALUE_TERM = r"[A-Za-z0-9_.-]+"
 _MARKER_OPEN_RE = re.compile(
-    rf'^<template-only(?:\s+feature="({_FEATURE_TERM}(?:\|{_FEATURE_TERM})*)")?>$'
+    r"^<template-only(?:"
+    rf'\s+({FEATURE_ATTR})="({_FEATURE_TERM}(?:\|{_FEATURE_TERM})*)"'
+    rf'|\s+(?!{FEATURE_ATTR}=)([A-Za-z_][A-Za-z0-9_]*)="({_VALUE_TERM}(?:\|{_VALUE_TERM})*)"'
+    r")?>$"
 )
 _MARKER_CLOSE = "</template-only>"
 _COMMENT_LEAD_RE = re.compile(r"^(?:#+|//+|<!--|/\*+|\*+|;+|--)\s*")
 _COMMENT_TAIL_RE = re.compile(r"\s*(?:-->|\*/)$")
 
 
-def marker_on(line: str) -> tuple[str, str | None] | None:
-    """Return ``("open", feature)`` or ``("close", None)`` if the whole line is a marker.
+@dataclass(frozen=True)
+class Condition:
+    """The tag of a ``<template-only>`` marker. It decides which children keep the block.
 
-    ``feature`` is the tag's feature expression -- a name, ``!``-prefixed when
-    negated, or several such terms joined by ``|`` -- or ``None`` for an
-    untagged block. The line may carry the file's comment syntax and nothing
-    else, so prose that merely mentions a marker (in backticks, mid-sentence)
-    never counts.
+    Attributes:
+        attr: ``feature`` for a feature marker. For a value marker (format 5),
+            the ``[values]`` key whose value decides.
+        expr: The quoted text. For a feature marker, feature names joined by
+            ``|``, each ``!``-prefixed when negated (``a|!b``). For a value
+            marker, the values of :attr:`attr` that keep the block, joined by
+            ``|`` (``3.15|all-supported``).
+    """
+
+    attr: str
+    expr: str
+
+    @property
+    def terms(self) -> list[str]:
+        """The parts of :attr:`expr` between the ``|`` separators."""
+        return self.expr.split("|")
+
+    def __str__(self) -> str:
+        """The tag as the marker spells it: ``feature="a|!b"``."""
+        return f'{self.attr}="{self.expr}"'
+
+
+def marker_on(line: str) -> tuple[str, Condition | None] | None:
+    """Return ``("open", tag)`` or ``("close", None)`` if the whole line is a marker.
+
+    ``tag`` is the marker's :class:`Condition`, or ``None`` for an untagged
+    block. The line may carry the file's comment syntax and nothing else, so
+    prose that merely mentions a marker (in backticks, mid-sentence) never
+    counts.
 
     Args:
         line: One line of text, without its newline.
 
     Returns:
-        The marker's kind and feature expression, or ``None`` for any other line.
+        The marker's kind and tag, or ``None`` for any other line.
     """
     core = _COMMENT_LEAD_RE.sub("", line.strip(), count=1)
     core = _COMMENT_TAIL_RE.sub("", core, count=1).strip()
     if core == _MARKER_CLOSE:
         return ("close", None)
     m = _MARKER_OPEN_RE.match(core)
-    return ("open", m.group(1)) if m else None
+    if m is None:
+        return None
+    attr = m[1] or m[3]
+    return ("open", Condition(attr, m[2] or m[4]) if attr else None)
 
 
-def feature_terms(feature: str) -> list[str]:
-    """Split a marker's feature expression into its terms (``"!a|b"`` -> ``["!a", "b"]``)."""
-    return feature.split("|")
+def block_kept(
+    tag: Condition | None, enabled: frozenset[str], values: Mapping[str, str] | None
+) -> bool:
+    """Whether a child with ``enabled`` features and ``values`` keeps a block tagged ``tag``.
 
-
-def block_kept(feature: str | None, enabled: frozenset[str]) -> bool:
-    """Whether a child with ``enabled`` features keeps a block tagged ``feature``.
-
-    An untagged block is never kept. A tagged block is kept when any of its
-    terms holds: ``x`` when x is enabled, ``!x`` when it is not.
+    An untagged block is never kept. A feature block is kept when any of its
+    terms holds: ``x`` when x is enabled, ``!x`` when it is not. A value block
+    is kept when the child's value for the tag's key is one of the listed values.
 
     Args:
-        feature: The block's feature expression, or ``None`` if untagged.
+        tag: The block's tag, or ``None`` if untagged.
         enabled: The child's effective features.
+        values: The child's ``[values]``. ``None`` means ``new`` has not asked
+            for them yet: every value block is kept, so ``new`` sees the tokens
+            inside it and asks for their values too.
 
     Returns:
         True to keep the block's lines, False to drop them.
     """
-    if feature is None:
+    if tag is None:
         return False
-    for term in feature_terms(feature):
+    if tag.attr != FEATURE_ATTR:
+        return values is None or values.get(tag.attr) in tag.terms
+    for term in tag.terms:
         if term.startswith("!"):
             if term[1:] not in enabled:
                 return True
@@ -396,55 +437,62 @@ def block_kept(feature: str | None, enabled: frozenset[str]) -> bool:
     return False
 
 
-def apply_markers(text: str, enabled: frozenset[str] | None, *, where: str) -> tuple[str, set[str]]:
+def apply_markers(
+    text: str,
+    enabled: frozenset[str] | None,
+    values: Mapping[str, str] | None,
+    *,
+    where: str,
+) -> tuple[str, set[Condition]]:
     """Strip marker lines and the template-only blocks that don't apply to a child.
 
-    An untagged block is always dropped; a tagged block is dropped unless
+    An untagged block is always dropped. A tagged block is dropped unless
     :func:`block_kept` says otherwise. ``enabled=None`` is validation mode: the
     text is returned unchanged, but balance is still checked and the set of
-    feature expressions used is returned.
+    tags used is returned.
 
     Args:
         text: File text with LF line endings.
         enabled: The child's effective features, or ``None`` to validate only.
+        values: The child's ``[values]``, or ``None`` (see :func:`block_kept`).
         where: Label for error messages, usually the file's path.
 
     Returns:
-        The resulting text and the set of feature expressions seen.
+        The resulting text and the set of tags seen.
 
     Raises:
         ConfigError: If markers are unbalanced or nested.
     """
     out: list[str] = []
-    seen: set[str] = set()
+    seen: set[Condition] = set()
     open_at: int | None = None
-    open_feature: str | None = None
+    open_tag: Condition | None = None
     swallow_blank = False  # a dropped block sat between blank lines: keep only one
     for n, line in enumerate(text.split("\n"), 1):
         marker = marker_on(line)
         if marker is None:
             in_block = open_at is not None
-            keep_block = enabled is None or block_kept(open_feature, enabled)
+            keep_block = enabled is None or block_kept(open_tag, enabled, values)
             if not in_block or keep_block:
                 if not (swallow_blank and line == ""):
                     out.append(line)
                 swallow_blank = False
             continue
-        kind, feature = marker
+        kind, tag = marker
         if kind == "open":
             if open_at is not None:
                 raise ConfigError(
                     f"{where}:{n}: <template-only> opened inside the block opened at line {open_at}"
                 )
-            open_at, open_feature = n, feature
-            if feature:
-                seen.add(feature)
+            open_at, open_tag = n, tag
+            if tag:
+                seen.add(tag)
         else:
             if open_at is None:
                 raise ConfigError(f"{where}:{n}: </template-only> with no open block")
-            dropped = enabled is not None and not block_kept(open_feature, enabled)
+            dropped = enabled is not None and not block_kept(open_tag, enabled, values)
             swallow_blank = dropped and (not out or out[-1] == "")
-            open_at = open_feature = None
+            open_at, open_tag = None, None
         if enabled is None:
             out.append(line)
     if open_at is not None:
@@ -475,10 +523,31 @@ def is_binary(data: bytes) -> bool:
     return b"\0" in data[:8192]
 
 
+def template_text(data: bytes, *, where: str) -> str:
+    """Decode a template text file as UTF-8, with LF line endings.
+
+    Args:
+        data: The file's bytes.
+        where: Label for error messages.
+
+    Returns:
+        The file's text.
+
+    Raises:
+        ConfigError: If the file is not UTF-8.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ConfigError(f"{where}: not UTF-8 ({e})") from None
+    return text.replace("\r\n", "\n")
+
+
 def normalise(
     data: bytes,
     replacements: dict[str, str],
     enabled: frozenset[str],
+    values: Mapping[str, str] | None,
     *,
     where: str,
 ) -> bytes:
@@ -488,6 +557,7 @@ def normalise(
         data: The template file's bytes.
         replacements: Token literal -> child replacement (:meth:`Manifest.replacements`).
         enabled: The child's effective features.
+        values: The child's ``[values]``, or ``None`` (see :func:`block_kept`).
         where: Label for error messages.
 
     Returns:
@@ -498,12 +568,7 @@ def normalise(
     """
     if is_binary(data):
         return data
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise ConfigError(f"{where}: not UTF-8 ({e})") from None
-    text = text.replace("\r\n", "\n")
-    text, _ = apply_markers(text, enabled, where=where)
+    text, _ = apply_markers(template_text(data, where=where), enabled, values, where=where)
     if text.endswith("\n"):
         # A stripped block can leave blank lines at EOF; keep the single
         # newline that end-of-file-fixer enforces on the child's side.
@@ -1919,13 +1984,16 @@ def build_plan(manifest: Manifest, cfg: ChildConfig, *, include_seed: bool) -> S
             continue
         theirs = base = mine = None
         if path in head_paths:
-            theirs = normalise((root / path).read_bytes(), replacements, enabled, where=path)
+            theirs = normalise(
+                (root / path).read_bytes(), replacements, enabled, cfg.values, where=path
+            )
             r.executable = path in executable
         if pin_path is not None:
             base = normalise(
                 show_at(root, pin, pin_path),
                 pin_replacements,
                 enabled,
+                cfg.values,
                 where=f"{pin[:7]}:{pin_path}",
             )
         dst = cfg.root / child_path
@@ -2067,13 +2135,21 @@ def require_clean_template(root: Path, *, force: bool, warn_only: bool = False) 
         raise ConfigError(msg + " -- commit them, or pass --force")
 
 
-def _validate_tags(manifest: Manifest, path: str, tags: set[str]) -> list[str]:
-    """Check one file's marker feature expressions against the manifest."""
+def _validate_tags(manifest: Manifest, path: str, tags: set[Condition]) -> list[str]:
+    """Check one file's marker tags against the manifest."""
     errors = []
-    for tag in sorted(tags):
-        terms = feature_terms(tag)
+    for tag in sorted(tags, key=str):
+        if tag.attr != FEATURE_ATTR:
+            if tag.attr not in manifest.value_keys:
+                errors.append(
+                    f"{path}: <template-only {tag}> names an undeclared value key: {tag.attr}"
+                )
+            if manifest.format < 5:
+                errors.append(f'{path}: value markers (key="value") need manifest_format = 5')
+            continue
+        terms = tag.terms
         errors += [
-            f'{path}: <template-only feature="{tag}"> names an undeclared feature: {name}'
+            f"{path}: <template-only {tag}> names an undeclared feature: {name}"
             for name in sorted({t.lstrip("!") for t in terms} - set(manifest.features))
         ]
         if manifest.format < 2 and any(t.startswith("!") for t in terms):
@@ -2145,7 +2221,7 @@ def cmd_validate(_args: argparse.Namespace, root: Path) -> int:
             continue
         shipped_text.append(text + "\n" + path)
         try:
-            _, tags = apply_markers(text, None, where=path)
+            _, tags = apply_markers(text, None, None, where=path)
         except ConfigError as e:
             errors.append(str(e))
             continue
@@ -2528,15 +2604,41 @@ def unsubstituted_texts(
 
     Returns:
         One entry per file: its child path, then its text with the child's
-        ``<template-only>`` blocks applied. A binary file gives only its path:
+        ``<template-only>`` blocks applied. Every value block is kept, because
+        the child's values are not known yet. A binary file gives only its path:
         tokens are never substituted inside one.
     """
     texts = []
     for path in paths:
-        data = normalise((root / path).read_bytes(), {}, enabled, where=path)
+        data = normalise((root / path).read_bytes(), {}, enabled, None, where=path)
         text = "" if is_binary(data) else data.decode("utf-8")
         texts.append(f"{map_path(path, manifest, {})}\n{text}")
     return texts
+
+
+def marker_keys(root: Path, paths: Iterable[str]) -> set[str]:
+    """Return the ``[values]`` keys that value markers in ``paths`` name.
+
+    A child's value for such a key decides which blocks it gets, so ``new``
+    asks for the key even when none of its token literals ship.
+
+    Args:
+        root: The template checkout.
+        paths: The template paths the child gets.
+
+    Returns:
+        The keys.
+
+    Raises:
+        ConfigError: If a text file is not UTF-8 or its markers are unbalanced.
+    """
+    keys: set[str] = set()
+    for path in paths:
+        data = (root / path).read_bytes()
+        if not is_binary(data):
+            _, tags = apply_markers(template_text(data, where=path), None, None, where=path)
+            keys |= {tag.attr for tag in tags if tag.attr != FEATURE_ATTR}
+    return keys
 
 
 def cmd_new(args: argparse.Namespace, root: Path) -> int:
@@ -2582,6 +2684,7 @@ def cmd_new(args: argparse.Namespace, root: Path) -> int:
         if cl.kind != "exclude" and not (cl.feature and cl.feature not in enabled)
     ]
     used = manifest.keys_in(unsubstituted_texts(root, manifest, shipping, enabled))
+    used |= marker_keys(root, shipping)
     values = resolve_values(manifest, given, target, yes=args.yes, ask=used)
     replacements = manifest.replacements(values)
     shipped = [(path, map_path(path, manifest, replacements)) for path in shipping]
@@ -2595,7 +2698,7 @@ def cmd_new(args: argparse.Namespace, root: Path) -> int:
 
     def write(path: str) -> None:
         r = FileResult(path, child_paths[path], classified[path].kind)
-        r.content = normalise((root / path).read_bytes(), replacements, enabled, where=path)
+        r.content = normalise((root / path).read_bytes(), replacements, enabled, values, where=path)
         r.executable = path in executable
         write_result(target, r)
         written.append(r.child_path)

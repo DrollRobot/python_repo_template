@@ -24,6 +24,12 @@ line holding only the tag in the file's comment syntax (`# <template-only>` ...
 `# </template-only>`). Tagged blocks (`feature="mkdocs"`, `feature="!mkdocs"`,
 `feature="a|b"`) reach only the projects whose features match.
 
+A block can also depend on one of a project's values: any `[tokens]` key in
+`template.toml`. `# <template-only python="3.15|all-supported">` keeps the
+block only in projects whose `python` value is `3.15` or `all-supported`. Use
+it for a setting that only one Python version needs. When the template moves
+to a new Python release, check each such block.
+
 ## Linking to a project's repo
 
 A project's repository may be owned by an organization rather than its GitHub
