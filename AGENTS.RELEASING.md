@@ -29,9 +29,23 @@
    uv tree --outdated --depth 1 --all-groups   # direct deps only
    ```
    Any package still annotated with a newer `(latest: ...)` version is held back
-   by an upper bound in pyproject.toml (usually a new major release). Report
-   these to the user for a decision. Do not raise version bounds without
-   consulting the user.
+   by an upper bound in pyproject.toml (usually a new major release).
+
+   `uv tree` does not check two kinds of dependency. Check them by hand:
+   - **Git dependencies:** the `tag` in `[tool.uv.sources]` sets the version. For
+      each one, list the repo's tags, newest first, and compare the first to the
+      pinned tag:
+      ```
+      git ls-remote --tags --refs --sort=-v:refname <repo url>
+      ```
+   - **Build backend:** `uv tree` does not list `[build-system] requires`. Print
+      the newest `uv-build`, and compare it to the `uv_build` bound there:
+      ```
+      echo uv-build | uv pip compile - --no-header --no-annotate --quiet
+      ```
+
+   Report each upgrade this step finds to the user for a decision. Do not raise
+   version bounds or change pinned tags without consulting the user.
 
 4. **Audit for known vulnerabilities:**
    ```

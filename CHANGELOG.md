@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AGENTS.RELEASING.md` has agents finish the changelog from its `[Unreleased]`
   section and confirm the version with you, instead of rebuilding it from the
   commit log.
+- `AGENTS.RELEASING.md` has agents report newer tags of git dependencies and a
+  newer `uv-build`, which `uv tree --outdated` does not check.
 
 ### Fixed
 
