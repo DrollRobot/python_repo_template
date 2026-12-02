@@ -77,6 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit log.
 - `AGENTS.RELEASING.md` has agents report newer tags of git dependencies and a
   newer `uv-build`, which `uv tree --outdated` does not check.
+- Dependabot no longer opens major updates of Python packages, or minor updates
+  of ruff, tomlkit and uv-build, which are below 1.0. ruff and tomlkit are
+  bounded to their current minor version, so `uv lock --upgrade` doesn't
+  install their next minor release either.
 
 ### Fixed
 
