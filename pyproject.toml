@@ -21,12 +21,20 @@ dependencies = [
 # <template-only feature="keyring">
 keyring = [
     "keyring>=25.0,<26",
+    "jaraco-context>=6.1.0",  # added by audit-dependencies
 ]
 # </template-only>
 # <template-only feature="keyvault">
 keyvault = [
     "azure-identity>=1.25,<2",
     "azure-keyvault-secrets>=4.11,<5",
+    "azure-core>=1.38.0",  # added by audit-dependencies
+    "certifi>=2026.10.18",  # added by audit-dependencies
+    "cryptography>=50.0.0",  # added by audit-dependencies
+    "idna>=3.15",  # added by audit-dependencies
+    "pyjwt>=2.15.0",  # added by audit-dependencies
+    "requests>=2.33.0",  # added by audit-dependencies
+    "urllib3>=2.8.0",  # added by audit-dependencies
 ]
 # </template-only>
 
@@ -36,14 +44,21 @@ docs = [
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9.7.7,<10",  # GHSA-xvg9-69gf-fjrf
     "mkdocstrings[python]>=1.0.4,<2",
+    "jinja2>=3.1.6",  # added by audit-dependencies
+    "markdown>=3.8.1",  # added by audit-dependencies
+    "pygments>=2.20.0",  # added by audit-dependencies
+    "pymdown-extensions>=11.0.1",  # added by audit-dependencies
+    "pyyaml>=5.4",  # added by audit-dependencies
 ]
 # </template-only>
 test = [
     "pytest>=9.0.3,<10",  # GHSA-6w46-j5rx-g56g
     "pytest-cov>=7.1,<8",
+    "pygments>=2.20.0",  # added by audit-dependencies
 ]
 secrets = [
     "detect-secrets>=1.5,<2",
+    "pyyaml>=5.4",  # added by audit-dependencies
 ]
 dev = [
     # <template-only feature="mkdocs">
@@ -57,6 +72,8 @@ dev = [
     "pre-commit-hooks>=6.0,<7",
     "ruff>=0.17,<0.18",
     "vulture>=2.16,<3",
+    "filelock>=4.2.1",  # added by audit-dependencies
+    "virtualenv>=21.14.13",  # added by audit-dependencies
 ]
 
 [tool.uv]
@@ -183,3 +200,20 @@ ignore_names = [
     "_CredentialBackend",
     # </template-only>
 ]
+
+[tool.audit-dependencies.transitive]
+azure-core = { safe-floor = "1.38.0", used-by = ["azure-identity", "azure-keyvault-secrets"] }
+certifi = { safe-floor = "2026.10.18", used-by = ["azure-identity", "azure-keyvault-secrets", "detect-secrets", "mkdocs-material"] }
+cryptography = { safe-floor = "50.0.0", used-by = ["azure-identity", "keyring"] }
+filelock = { safe-floor = "4.2.1", used-by = ["pre-commit"] }
+idna = { safe-floor = "3.15", used-by = ["azure-identity", "azure-keyvault-secrets", "detect-secrets", "mkdocs-material"] }
+jaraco-context = { safe-floor = "6.1.0", used-by = ["keyring"] }
+jinja2 = { safe-floor = "3.1.6", used-by = ["mkdocs", "mkdocs-material", "mkdocstrings"] }
+markdown = { safe-floor = "3.8.1", used-by = ["mkdocs", "mkdocs-material", "mkdocstrings"] }
+pygments = { safe-floor = "2.20.0", used-by = ["mkdocs-material", "pytest", "pytest-cov"] }
+pyjwt = { safe-floor = "2.15.0", used-by = ["azure-identity"] }
+pymdown-extensions = { safe-floor = "11.0.1", used-by = ["mkdocs-material", "mkdocstrings"] }
+pyyaml = { safe-floor = "5.4", used-by = ["detect-secrets", "mkdocs", "mkdocs-material", "mkdocstrings", "pre-commit"] }
+requests = { safe-floor = "2.33.0", used-by = ["azure-identity", "azure-keyvault-secrets", "detect-secrets", "mkdocs-material"] }
+urllib3 = { safe-floor = "2.8.0", used-by = ["azure-identity", "azure-keyvault-secrets", "detect-secrets", "mkdocs-material"] }
+virtualenv = { safe-floor = "21.14.13", used-by = ["pre-commit"] }
