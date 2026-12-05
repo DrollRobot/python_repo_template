@@ -43,9 +43,8 @@ Use only the commands below for this section. Do not run other audit tools.
 ## Review/Update Documentation
 
 <!-- <template-only feature="mkdocs"> -->
-- If there have been any user-facing changes to the package, review the README.md
-   and all .md files in the root of docs/. Consult the user if anything should be
-   added/removed/updated.
+- Review the README.md and if it exists, documentation in docs/. Consult the user
+   if anything should be added/removed/updated.
 - Don't review or modify files in docs/reference. (built by mkdocs)
 - Build the docs and fix any warnings:
    ```
@@ -53,9 +52,8 @@ Use only the commands below for this section. Do not run other audit tools.
    ```
 <!-- </template-only> -->
 <!-- <template-only feature="!mkdocs"> -->
-- If there have been any user-facing changes to the package, review the README.md
-   and documentation in docs/, if it exists. Consult the user if anything should be
-   added/removed/updated.
+- Review the README.md and if it exists, documentation in docs/. Consult the user
+   if anything should be added/removed/updated.
 <!-- </template-only> -->
 
 ## Update CHANGELOG.md
