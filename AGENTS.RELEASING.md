@@ -69,14 +69,16 @@ date. Use this format in place of Keep a Changelog's `## [1.2.3] - 2026-01-31`:
 ```
 - `<title>` is a few words naming the release's main changes.
 
-`CHANGELOG.md` follows the writing-changelogs instruction, linked from `~/.claude/CLAUDE.md`.
-Read it before starting.
+`CHANGELOG.md` is for the people who use the package. The test for an entry: include a change
+only if a user would notice or care about it. That means a new feature, a change in behavior
+(with any step the user must take), a fix for a bug in a released version, or a security fix.
+Leave out refactors, tests, CI, formatting, internal docs, and dependency updates that fix no
+security issue.
 
 **How to finish the changelog before tagging a new release**
 
-1. **Review `[Unreleased]`** against the writing-changelogs instruction. Cut entries that fail
-   its test, merge entries that cover the same change, and shorten entries that hold low-level
-   detail.
+1. **Review `[Unreleased]`** against the test above. Cut entries that fail it, merge entries
+   that cover the same change, and shorten entries that hold low-level detail.
 
 2. **Check for missed changes.** List the commits since the last release:
    ```powershell
@@ -101,5 +103,5 @@ Read it before starting.
 ## Commit any remaining files.
 
 ## Prompt user to finish the process.
-- The user will run `push-new-tag-to-main` with the confirmed version to update package
-   version, merge to main, create tag, and push.
+- The user sets the package version to the confirmed version, merges into `main`, creates
+   the tag, and pushes.
