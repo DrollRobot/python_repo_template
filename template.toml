@@ -133,6 +133,9 @@ managed = [
   "scripts/wait_for_ci.py",
   "tests/test_wait_for_ci.py",
   "tests/test_live_wait_for_ci.py",
+  "scripts/new_release.py",
+  "tests/test_new_release.py",
+  "tests/test_new_release_integration.py",
 ]
 merge = [
   "AGENTS.md",                       # Package Purpose and project rules

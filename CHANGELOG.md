@@ -35,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes anything.
 - A `<template-only>` block can depend on a project's value, such as its
   Python version: `<template-only python="3.15|all-supported">`.
+- `scripts/new_release.py` releases a project: `uv run scripts/new_release.py
+  --version X.Y.Z` merges into `main`, sets the version, tags and pushes. It
+  runs the project's optional release steps: `scripts/release/pre_tag.py`
+  before the merge, `build.py` after the version change (the tracked files it
+  changes go into the release commit), and `post_tag.py` after the push. It
+  replaces `push_new_tag_to_main.py`, removed in 2.0.0. `AGENTS.RELEASING.md`
+  has agents point you to it.
 
 ### Changed
 

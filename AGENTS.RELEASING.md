@@ -103,5 +103,10 @@ security issue.
 ## Commit any remaining files.
 
 ## Prompt user to finish the process.
-- The user sets the package version to the confirmed version, merges into `main`, creates
-   the tag, and pushes.
+- Prompt the user to run the command below with the confirmed version. It asks before each
+   step. It merges into `main`, sets the version, commits, creates the tag, and pushes. It
+   also runs the project's optional release steps in `scripts/release/`. The user runs it;
+   the agent's job is complete.
+   ```
+   uv run scripts/new_release.py --version X.Y.Z
+   ```
