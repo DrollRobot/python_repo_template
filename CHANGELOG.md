@@ -71,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place of a pinned 0.13.x.
 - `tests/test_unwanted_strings.py` scans only the files git would commit.
 - ruff gives `.local/tests` the same exemptions as `tests`.
+- Coverage also measures the Python child processes the tests start.
+- Coverage also measures the Python child processes the tests start, such as
+  the integration tests that run `scripts/new_release.py`.
 - `config_system`: a secret works without a storage name in `config.toml`.
   It is looked up under the schema's `default_secret_name`, or the field
   name.

@@ -139,6 +139,10 @@ markers = [
     "slow: long-running",
 ]
 
+[tool.coverage.run]
+# Also measure the Python child processes the tests start.
+patch = ["subprocess"]
+
 [tool.ruff]
 line-length = 100
 # No target-version: ruff takes it from requires-python.
