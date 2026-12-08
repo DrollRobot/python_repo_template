@@ -1,11 +1,12 @@
 """Create or update a repo's Azure Container Apps jobs, and all they need, from a config file.
 
 The config file is the whole description of the repo's jobs: the shared resources they
-run on, the identities they run as and the Key Vault secrets each may read, each job's
-schedule and arguments, the GitHub repo variables the image workflow uses, and the
-failed-run alerts. To change something later, edit the file and run this script again.
-Each run compares the file with Azure and GitHub, lists every difference, and asks once
-before changing anything. ``--dry-run`` lists the differences and stops.
+run on, the identities they run as and the Key Vault secrets each may read, the storage
+account the jobs write files to, each job's schedule and arguments, the GitHub repo
+variables the image workflow uses, and the failed-run alerts. To change something later,
+edit the file and run this script again. Each run compares the file with Azure and
+GitHub, lists every difference, and asks once before changing anything. ``--dry-run``
+lists the differences and stops.
 
 What it manages, in order:
 
@@ -13,29 +14,37 @@ What it manages, in order:
    workspace, Container Apps environment): created when missing. Existing ones are
    never changed, since some of their settings can't change in place; differences that
    matter are reported.
-2. The identities the jobs run as: the right to pull the repo's image and no other, and
-   Key Vault Secrets User on exactly the secrets listed for each.
-3. The jobs: schedule, arguments, environment variables, CPU, memory, timeout. Every job
+2. The storage account, when the file has one: only Entra sign-ins reach it; deleted
+   files can be restored for a while; each file is deleted once its retention period
+   ends. Also its blob containers, and the custom role that can create a blob and do
+   nothing else, not even read one. Its firewall is left as it is.
+3. The identities the jobs run as: the right to pull the repo's image and no other, Key
+   Vault Secrets User on exactly the secrets listed for each, and the blob role on
+   exactly the containers listed for each. A container belongs to one identity, so no
+   job adds files to another's.
+4. The jobs: schedule, arguments, environment variables, CPU, memory, timeout. Every job
    runs the repo's one image. A new job starts on the image the repo's other jobs run,
    or on Microsoft's public quickstart image when there is none yet; after that the
    image is never touched, since the release workflow (``.github/workflows/image.yml``)
    owns it.
-4. The CI identity the image workflow signs in as: the right to push the repo's image
+5. The CI identity the image workflow signs in as: the right to push the repo's image
    and no other, rights to update the jobs, and a federated credential trusting the
    repo's ``main`` branch.
-5. The repo variables the image workflow reads.
-6. The failed-run alerts, one per job, and the email they go to.
-7. Jobs, alert rules and identities the file no longer lists: removed.
+6. The repo variables the image workflow reads.
+7. The failed-run alerts, one per job, and the email they go to.
+8. Jobs, alert rules and identities the file no longer lists: removed. A storage
+   account or blob container the file no longer lists is reported, never removed,
+   since that would delete its files.
 
 The environment runs on Azure's default network, not on a virtual network of your own.
 Azure bills a load balancer for every environment on your own virtual network, and jobs
 don't need one. Public network access to the environment is off, since jobs take no
 inbound requests.
 
-The resource group is shared with other repos' jobs, so every job, alert rule and
-identity this script manages carries the tag ``container-job-repository``, set to the
-repo's name. Only resources with this repo's tag are ever removed, and a run stops when
-a name in the file belongs to another repo's resource.
+The resource group is shared with other repos' jobs, so every job, alert rule, identity
+and storage account this script manages carries the tag ``container-job-repository``,
+set to the repo's name. Only resources with this repo's tag are ever removed, and a run
+stops when a name in the file belongs to another repo's resource.
 
 The registry is shared with other repos too, so every registry role granted here is
 limited to the repo's own image name, which is the GitHub repo's name. One repo's CI
@@ -113,6 +122,7 @@ API_ROLES = "2022-04-01"
 API_VAULTS = "2023-07-01"
 API_ACTION_GROUPS = "2023-01-01"
 API_SCHEDULED_QUERIES = "2022-06-15"
+API_STORAGE = "2024-01-01"
 
 # Resource providers the managed resources belong to; each must be registered on the
 # subscription before its first resource can be created.
@@ -123,6 +133,9 @@ PROVIDERS = (
     "Microsoft.ManagedIdentity",
     "Microsoft.OperationalInsights",
 )
+# Checked on every run, since the cleanup lists storage accounts, but registered only when
+# the config has a [storage] table.
+STORAGE_PROVIDER = "Microsoft.Storage"
 
 QUICKSTART_IMAGE = "mcr.microsoft.com/k8se/quickstart-jobs:latest"
 WORKLOAD_PROFILE = "Consumption"
@@ -130,8 +143,9 @@ GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
 FEDERATED_AUDIENCE = "api://AzureADTokenExchange"
 FEDERATED_CREDENTIAL = "github-main"
 
-# The tag on every job, alert rule and identity this script manages; its value is the
-# repo whose config owns the resource. Lowercase: Azure ignores case in tag names.
+# The tag on every job, alert rule, identity and storage account this script manages; its
+# value is the repo whose config owns the resource. Lowercase: Azure ignores case in tag
+# names.
 REPOSITORY_TAG = "container-job-repository"
 
 # The registry's role assignment mode in which a role can be limited to one image name.
@@ -152,6 +166,35 @@ SUPERSEDED_ROLE = "the registry ignores this role; the one limited to the image 
 ROLE_SECRETS_USER = "Key Vault Secrets User"
 ROLE_IDENTITY_OPERATOR = "Managed Identity Operator"
 ROLE_JOBS_CONTRIBUTOR = "Container Apps Jobs Contributor"
+
+# The custom role the job identities write files with. Its one data action creates a
+# blob in a single request, and nothing else: no reading, no deleting, and no
+# overwriting, since Azure refuses its writes to a name that is taken. Azure has no
+# built-in role that narrow. The role is defined once per resource group, shared by
+# every repo whose jobs run there, and never removed.
+BLOB_ROLE = "Storage Blob Data Creator"
+BLOB_CREATE_ACTION = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"
+
+# The storage account's settings, enforced on every run: only Entra sign-ins over TLS
+# 1.2 or later, no anonymous reads, no SFTP local users, and no copies to or from
+# another tenant. Public network access stays on, since the jobs don't run on a virtual
+# network and so reach the account at its public address. The script never sets the
+# firewall (networkAcls). The person running it does.
+STORAGE_SETTINGS: dict[str, Any] = {
+    "allowBlobPublicAccess": False,
+    "allowCrossTenantReplication": False,
+    "allowSharedKeyAccess": False,
+    "allowedCopyScope": "AAD",
+    "defaultToOAuthAuthentication": True,
+    "isLocalUserEnabled": False,
+    "minimumTlsVersion": "TLS1_2",
+    "publicNetworkAccess": "Enabled",
+    "supportsHttpsTrafficOnly": True,
+}
+# Days a deleted file or container can still be restored.
+SOFT_DELETE_DAYS = 30
+# The name of the lifecycle rule that deletes files after [storage].retention_days.
+RETENTION_RULE = "delete-after-retention"
 
 # How long and how often to wait for a resource to finish provisioning.
 WAIT_TIMEOUT_SECONDS = 45 * 60
@@ -332,10 +375,11 @@ class Shared:
 
 @dataclass(frozen=True)
 class Identity:
-    """An identity jobs run as, and the secrets it may read; see the example config."""
+    """An identity jobs run as, and what it may read and write; see the example config."""
 
     name: str
     secrets: tuple[str, ...]
+    blob_containers: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -362,6 +406,15 @@ class KeyVault:
 
 
 @dataclass(frozen=True)
+class Storage:
+    """The storage account for the files the jobs write; see the example config."""
+
+    account: str
+    blob_containers: tuple[str, ...]
+    retention_days: int
+
+
+@dataclass(frozen=True)
 class Alert:
     """Who hears about failed runs; see the example config."""
 
@@ -378,6 +431,7 @@ class Config:
     identities: tuple[Identity, ...]
     jobs: tuple[Job, ...]
     key_vault: KeyVault | None
+    storage: Storage | None
     alert: Alert
     repository: str
 
@@ -483,7 +537,9 @@ def _str_list(table: dict[str, Any], key: str, name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _load_identity(table: dict[str, Any], label: str, *, has_vault: bool) -> Identity:
+def _load_identity(
+    table: dict[str, Any], label: str, *, has_vault: bool, storage: Storage | None
+) -> Identity:
     """Read one ``[[identity]]`` table.
 
     Args:
@@ -491,21 +547,80 @@ def _load_identity(table: dict[str, Any], label: str, *, has_vault: bool) -> Ide
         label: The table's name and position, for messages.
         has_vault: Whether the file has a ``[key_vault]`` table. With one, the identity
             must list its secrets; without one, it must not.
+        storage: The file's ``[storage]`` table, or None. With one, the identity may
+            list blob containers from it; without one, it must not list any.
 
     Returns:
         The identity.
 
     Raises:
-        ConfigError: If a setting is missing, unknown or of the wrong type, or the table
-            lists secrets when the file has no ``[key_vault]``.
+        ConfigError: If a setting is missing, unknown or of the wrong type, the table
+            lists secrets when the file has no ``[key_vault]``, or lists a blob container
+            that ``[storage]`` doesn't.
     """
     if not has_vault and "secrets" in table:
         raise ConfigError(f"[{label}] lists secrets, but the file has no [key_vault].")
-    _check_keys(table, label, {"name", "secrets"} if has_vault else {"name"}, set())
+    if storage is None and "blob_containers" in table:
+        raise ConfigError(f"[{label}] lists blob_containers, but the file has no [storage].")
+    _check_keys(
+        table,
+        label,
+        {"name", "secrets"} if has_vault else {"name"},
+        set() if storage is None else {"blob_containers"},
+    )
+    blob_containers = (
+        _str_list(table, "blob_containers", label) if "blob_containers" in table else ()
+    )
+    if storage is not None:
+        unknown = sorted(set(blob_containers) - set(storage.blob_containers))
+        if unknown:
+            raise ConfigError(
+                f"[{label}] lists blob container(s) {', '.join(unknown)}, which "
+                "[storage].blob_containers doesn't."
+            )
     return Identity(
         name=_str(table, "name", label),
         secrets=_str_list(table, "secrets", label) if has_vault else (),
+        blob_containers=blob_containers,
     )
+
+
+def _load_storage(table: dict[str, Any]) -> Storage:
+    """Read the ``[storage]`` table.
+
+    Args:
+        table: The table.
+
+    Returns:
+        The storage settings.
+
+    Raises:
+        ConfigError: If a setting is missing, unknown, of the wrong type, or not a name
+            Azure accepts.
+    """
+    _check_keys(table, "storage", {"account", "blob_containers", "retention_days"}, set())
+    account = _str(table, "account", "storage")
+    if not re.fullmatch(r"[a-z0-9]{3,24}", account):
+        raise ConfigError("[storage].account must be 3 to 24 lowercase letters and digits.")
+    blob_containers = _str_list(table, "blob_containers", "storage")
+    if not blob_containers:
+        raise ConfigError("[storage].blob_containers must list at least one container.")
+    for name in blob_containers:
+        # Azure's rule: lowercase letters, digits and single hyphens, starting and
+        # ending with a letter or digit.
+        if not re.fullmatch(r"(?!.*--)[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", name):
+            raise ConfigError(
+                f"[storage].blob_containers has {name!r}: a container name is 3 to 63 "
+                "lowercase letters, digits and single hyphens, starting and ending with a "
+                "letter or digit."
+            )
+    repeated = _repeated(blob_containers)
+    if repeated:
+        raise ConfigError(f"[storage].blob_containers lists {', '.join(repeated)} twice.")
+    days = table["retention_days"]
+    if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+        raise ConfigError("[storage].retention_days must be a positive whole number of days.")
+    return Storage(account=account, blob_containers=blob_containers, retention_days=days)
 
 
 def _load_job(table: dict[str, Any], label: str) -> Job:
@@ -575,14 +690,21 @@ def _check_references(
         jobs: Every ``[[job]]`` table.
 
     Raises:
-        ConfigError: If two tables share a job name, alert rule or identity name, a job
-            runs as an identity no table defines, no job runs as an identity, or the CI
-            identity is also a job's identity.
+        ConfigError: If two tables share a job name, alert rule or identity name, two
+            identities list the same blob container, a job runs as an identity no table
+            defines, no job runs as an identity, or the CI identity is also a job's
+            identity.
     """
     for what, names in (
         ("[[job]] table has the name", [job.name for job in jobs]),
         ("[[job]] table has the alert_rule", [job.alert_rule for job in jobs]),
         ("[[identity]] table has the name", [identity.name for identity in identities]),
+        (
+            "[[identity]] table lists the blob container",
+            # Each identity's containers once, so only a container two identities
+            # share counts.
+            [name for identity in identities for name in set(identity.blob_containers)],
+        ),
     ):
         repeated = _repeated(names)
         if repeated:
@@ -679,7 +801,7 @@ def load_config(path: Path) -> Config:
         raw,
         "the top level",
         {"config_format", "shared", "ci", "identity", "job", "alert", "github"},
-        {"key_vault"},
+        {"key_vault", "storage"},
     )
 
     shared_t = _table(raw, "shared")
@@ -700,8 +822,12 @@ def load_config(path: Path) -> Config:
             resource_group=_str(vault_t, "resource_group", "key_vault"),
         )
 
+    storage = _load_storage(_table(raw, "storage")) if "storage" in raw else None
+
     identities = tuple(
-        _load_identity(table, f"identity {number}", has_vault=key_vault is not None)
+        _load_identity(
+            table, f"identity {number}", has_vault=key_vault is not None, storage=storage
+        )
         for number, table in enumerate(_tables(raw, "identity"), start=1)
     )
     jobs = tuple(
@@ -730,6 +856,7 @@ def load_config(path: Path) -> Config:
         identities=identities,
         jobs=jobs,
         key_vault=key_vault,
+        storage=storage,
         alert=alert,
         repository=repository,
     )
@@ -1166,6 +1293,27 @@ class Planner:
         )
         vault = config.key_vault
         self.vault_id = "" if vault is None else self._vault_path(vault)
+        storage = config.storage
+        self.storage_id = (
+            ""
+            if storage is None
+            else f"{self.rg_id}/providers/Microsoft.Storage/storageAccounts/{storage.account}"
+        )
+        # The blob role has a fixed id per resource group, so every run, and every repo
+        # sharing the group, finds the one definition, and grants can name it before it
+        # exists. Assignments name it by its subscription-level id, which is how Azure
+        # lists them.
+        role_guid = uuid.uuid5(uuid.NAMESPACE_URL, f"{ARM}{self.rg_id.lower()}#{BLOB_ROLE}")
+        self.blob_role_path = (
+            f"{self.rg_id}/providers/Microsoft.Authorization/roleDefinitions/{role_guid}"
+        )
+        blob_role_id = (
+            f"{self.sub_id}/providers/Microsoft.Authorization/roleDefinitions/{role_guid}"
+        )
+        self.blob_role_name = f"{BLOB_ROLE} ({shared.resource_group})"
+        self._roles[self.blob_role_name] = {"id": blob_role_id}
+        # Resource providers plan_shared found unregistered.
+        self._unregistered: set[str] = set()
 
     def _vault_path(self, vault: KeyVault) -> str:
         """Return the resource id of the job's Key Vault.
@@ -1213,6 +1361,17 @@ class Planner:
             Its resource id.
         """
         return f"{self.rg_id}/providers/Microsoft.Insights/scheduledQueryRules/{rule}"
+
+    def _blob_container_path(self, name: str) -> str:
+        """Return the resource id of blob container *name* in the storage account.
+
+        Args:
+            name: Container name.
+
+        Returns:
+            Its resource id.
+        """
+        return f"{self.storage_id}/blobServices/default/containers/{name}"
 
     def _add(self, kind: str, what: str, apply: Callable[[], None], detail: str = "") -> None:
         """Record one change.
@@ -1274,8 +1433,13 @@ class Planner:
             api_version: The type's API version.
 
         Returns:
-            The names of this repo's resources of that type in the resource group.
+            The names of this repo's resources of that type in the resource group. Empty
+            when the type's resource provider is not registered on the subscription.
         """
+        # No resource of an unregistered provider can exist, and Azure may answer a list
+        # request for one with an error instead of an empty list.
+        if collection.split("/", 1)[0] in self._unregistered:
+            return []
         return [
             str(resource["id"]).rsplit("/", 1)[-1]
             for resource in self.arm.list_all(f"{self.rg_id}/providers/{collection}", api_version)
@@ -1376,7 +1540,7 @@ class Planner:
             f"(({others}) OR ({IMAGE_NAME_ATTRIBUTE} StringEqualsIgnoreCase '{self.image_name}'))",
         )
 
-    # -- the seven parts
+    # -- the eight parts
 
     def plan_all(self) -> Plan:
         """Compare everything, in the order it must be created, then removed.
@@ -1385,6 +1549,7 @@ class Planner:
             The plan.
         """
         self.plan_shared()
+        self.plan_storage()
         self.plan_identities()
         self.plan_jobs()
         self.plan_ci_identity()
@@ -1409,10 +1574,13 @@ class Planner:
         shared = self.config.shared
         location = shared.location
 
-        for namespace in PROVIDERS:
+        for namespace in (*PROVIDERS, STORAGE_PROVIDER):
             provider_path = f"{self.sub_id}/providers/{namespace}"
             provider = self.arm.get(provider_path, API_PROVIDERS) or {}
             if str(provider.get("registrationState", "")).lower() != "registered":
+                self._unregistered.add(namespace)
+                if namespace == STORAGE_PROVIDER and self.config.storage is None:
+                    continue
                 self._add(
                     "create",
                     f"register resource provider {namespace}",
@@ -1540,6 +1708,333 @@ class Planner:
                 },
             },
         )
+
+    def plan_storage(self) -> None:
+        """Plan the storage account, its blob containers, and the role that writes to them.
+
+        Nothing here is ever removed: a container or account the config drops is
+        reported, since removing it would delete its files.
+        """
+        storage = self.config.storage
+        if storage is None:
+            return
+        self._plan_blob_role()
+        account = self.arm.get(self.storage_id, API_STORAGE)
+        if account is None:
+            self._check_storage_name(storage.account)
+            self._add(
+                "create",
+                f"storage account {storage.account} (Entra sign-in only)",
+                functools.partial(
+                    self._create_and_wait, self.storage_id, API_STORAGE, self._storage_body()
+                ),
+            )
+        else:
+            self._plan_storage_account(storage, account)
+        exists = account is not None
+        self._plan_soft_delete(storage, exists)
+        self._plan_retention(storage, exists)
+        self._plan_blob_containers(storage, exists)
+
+    def _blob_role_body(self, current: dict[str, Any] | None) -> dict[str, Any]:
+        """Return the blob role's definition, assignable in this resource group.
+
+        Args:
+            current: The definition as Azure returns it, whose other assignable scopes
+                are kept, or None when it doesn't exist.
+
+        Returns:
+            The role definition body.
+        """
+        scopes = list(((current or {}).get("properties") or {}).get("assignableScopes") or [])
+        if not any(_same(scope, self.rg_id) for scope in scopes):
+            scopes.append(self.rg_id)
+        return {
+            "properties": {
+                "roleName": self.blob_role_name,
+                "description": (
+                    "Create new blobs. Can't read, overwrite or delete them. Managed by "
+                    "container_deploy/container_job.py."
+                ),
+                "type": "CustomRole",
+                "permissions": [
+                    {
+                        "actions": [],
+                        "notActions": [],
+                        "dataActions": [BLOB_CREATE_ACTION],
+                        "notDataActions": [],
+                    }
+                ],
+                "assignableScopes": scopes,
+            }
+        }
+
+    def _plan_blob_role(self) -> None:
+        """Plan the custom role the job identities create blobs with."""
+        current = self.arm.get(self.blob_role_path, API_ROLES)
+        wanted = self._blob_role_body(current)
+        put = functools.partial(self.arm.send, "PUT", self.blob_role_path, API_ROLES, wanted)
+        what = f"custom role {self.blob_role_name} (create blobs; no read, overwrite or delete)"
+        if current is None:
+            self._add("create", what, put)
+            return
+        have = current.get("properties") or {}
+        permissions = have.get("permissions") or [{}]
+        if (
+            have.get("roleName") != self.blob_role_name
+            or have.get("description") != wanted["properties"]["description"]
+            or len(permissions) != 1
+            or list(permissions[0].get("dataActions") or []) != [BLOB_CREATE_ACTION]
+            or permissions[0].get("actions")
+            or permissions[0].get("notDataActions")
+            or not any(_same(s, self.rg_id) for s in have.get("assignableScopes") or [])
+        ):
+            self._add("update", what, put, "its name, description, permissions or scopes differ")
+
+    def _check_storage_name(self, name: str) -> None:
+        """Stop the run when a storage account name is taken outside this resource group.
+
+        Account names are unique across Azure, so a taken name would fail only once the
+        run is under way. The check needs the storage resource provider registered; on a
+        subscription that has not registered it yet, no one in it can hold the name.
+
+        Args:
+            name: The account name.
+
+        Raises:
+            AzureError: If Azure says the name is not available.
+        """
+        if STORAGE_PROVIDER in self._unregistered:
+            return
+        result = self.arm.send(
+            "POST",
+            f"{self.sub_id}/providers/{STORAGE_PROVIDER}/checkNameAvailability",
+            API_STORAGE,
+            {"name": name, "type": "Microsoft.Storage/storageAccounts"},
+        )
+        if not (result or {}).get("nameAvailable"):
+            reason = (result or {}).get("message") or "it is taken"
+            raise AzureError(
+                f"Storage account name {name} can't be used: {reason} Pick another "
+                "[storage].account."
+            )
+
+    def _storage_body(self) -> dict[str, Any]:
+        """Return a new storage account as the config describes it.
+
+        Returns:
+            The storage account body. Its kind, redundancy and encryption can't change
+            after it is created.
+        """
+        return {
+            "location": self.config.shared.location,
+            "tags": self._tags(None),
+            "kind": "StorageV2",
+            "sku": {"name": "Standard_LRS"},
+            "properties": {
+                **STORAGE_SETTINGS,
+                "accessTier": "Hot",
+                "encryption": {
+                    "keySource": "Microsoft.Storage",
+                    "requireInfrastructureEncryption": True,
+                    "services": {
+                        "blob": {"enabled": True, "keyType": "Account"},
+                        "file": {"enabled": True, "keyType": "Account"},
+                    },
+                },
+            },
+        }
+
+    def _plan_storage_account(self, storage: Storage, account: dict[str, Any]) -> None:
+        """Plan setting back what differs on the existing storage account.
+
+        Args:
+            storage: The storage settings.
+            account: The account as Azure returns it.
+
+        Raises:
+            AzureError: If the account belongs to another repo.
+        """
+        name = storage.account
+        properties = account.get("properties") or {}
+        differences = [
+            key for key, value in STORAGE_SETTINGS.items() if properties.get(key) != value
+        ]
+        if not self._is_tagged(account, f"Storage account {name}"):
+            differences.append("tag")
+        if not differences:
+            return
+        detail = "; ".join(
+            f"{key}: {properties.get(key)!r} -> {STORAGE_SETTINGS[key]!r}"
+            for key in differences
+            if key in STORAGE_SETTINGS
+        )
+        self._add(
+            "update",
+            f"storage account {name} ({', '.join(differences)})",
+            self._update_storage_account,
+            detail or f"adds the {REPOSITORY_TAG} tag",
+        )
+
+    def _update_storage_account(self) -> None:
+        """Set the storage account's settings and tag back to the config's."""
+        current = self.arm.get(self.storage_id, API_STORAGE)
+        if current is None:
+            raise AzureError(f"{self.storage_id} does not exist.")
+        self.arm.send(
+            "PATCH",
+            self.storage_id,
+            API_STORAGE,
+            {"tags": self._tags(current), "properties": STORAGE_SETTINGS},
+        )
+
+    def _plan_soft_delete(self, storage: Storage, exists: bool) -> None:
+        """Plan the account's soft delete: deleted files and containers stay restorable.
+
+        Args:
+            storage: The storage settings.
+            exists: Whether the storage account exists yet.
+        """
+        service_id = f"{self.storage_id}/blobServices/default"
+        current = self.arm.get(service_id, API_STORAGE) if exists else None
+        properties = (current or {}).get("properties") or {}
+        files = properties.get("deleteRetentionPolicy") or {}
+        containers = properties.get("containerDeleteRetentionPolicy") or {}
+        if (
+            files.get("enabled") is True
+            and files.get("days") == SOFT_DELETE_DAYS
+            and not files.get("allowPermanentDelete")
+            and containers.get("enabled") is True
+            and containers.get("days") == SOFT_DELETE_DAYS
+        ):
+            return
+        body = {
+            "properties": {
+                "deleteRetentionPolicy": {
+                    "enabled": True,
+                    "days": SOFT_DELETE_DAYS,
+                    "allowPermanentDelete": False,
+                },
+                "containerDeleteRetentionPolicy": {"enabled": True, "days": SOFT_DELETE_DAYS},
+            }
+        }
+        self._add(
+            "update" if exists else "create",
+            f"soft delete on storage account {storage.account} ({SOFT_DELETE_DAYS} days to "
+            "restore a deleted file or container)",
+            functools.partial(self.arm.send, "PUT", service_id, API_STORAGE, body),
+        )
+
+    @staticmethod
+    def _retention_rule(storage: Storage) -> dict[str, Any]:
+        """Return the lifecycle rule that deletes each file after the retention period.
+
+        Args:
+            storage: The storage settings.
+
+        Returns:
+            The rule.
+        """
+        return {
+            "enabled": True,
+            "name": RETENTION_RULE,
+            "type": "Lifecycle",
+            "definition": {
+                "filters": {"blobTypes": ["blockBlob", "appendBlob"]},
+                "actions": {
+                    "baseBlob": {"delete": {"daysAfterCreationGreaterThan": storage.retention_days}}
+                },
+            },
+        }
+
+    def _plan_retention(self, storage: Storage, exists: bool) -> None:
+        """Plan the account's lifecycle policy: its one rule deletes files when they expire.
+
+        The policy holds that rule alone, so a rule added by hand that deletes files
+        sooner can't undercut the retention period.
+
+        Args:
+            storage: The storage settings.
+            exists: Whether the storage account exists yet.
+        """
+        policy_id = f"{self.storage_id}/managementPolicies/default"
+        current = self.arm.get(policy_id, API_STORAGE) if exists else None
+        rules = (((current or {}).get("properties") or {}).get("policy") or {}).get("rules") or []
+        wanted = self._retention_rule(storage)
+        if len(rules) == 1 and self._same_rule(rules[0], wanted):
+            return
+        others = [str(rule.get("name")) for rule in rules if rule.get("name") != RETENTION_RULE]
+        self._add(
+            "create" if current is None else "update",
+            f"retention on storage account {storage.account}: delete each file "
+            f"{storage.retention_days} days after it is written",
+            functools.partial(
+                self.arm.send,
+                "PUT",
+                policy_id,
+                API_STORAGE,
+                {"properties": {"policy": {"rules": [wanted]}}},
+            ),
+            f"removes the rule(s) {', '.join(others)}" if others else "",
+        )
+
+    @staticmethod
+    def _same_rule(have: dict[str, Any], want: dict[str, Any]) -> bool:
+        """Compare a lifecycle rule as Azure returns it with one :meth:`_retention_rule` builds.
+
+        Args:
+            have: The rule as Azure returns it.
+            want: The rule as it should be.
+
+        Returns:
+            Whether they match.
+        """
+        have_definition = have.get("definition") or {}
+        have_filters = have_definition.get("filters") or {}
+        want_definition = want["definition"]
+        return (
+            have.get("name") == want["name"]
+            and have.get("enabled") is True
+            and sorted(have_filters.get("blobTypes") or [])
+            == sorted(want_definition["filters"]["blobTypes"])
+            and not have_filters.get("prefixMatch")
+            and not have_filters.get("blobIndexMatch")
+            and (have_definition.get("actions") or {}) == want_definition["actions"]
+        )
+
+    def _plan_blob_containers(self, storage: Storage, exists: bool) -> None:
+        """Plan each blob container the config lists, private to signed-in callers.
+
+        A container the config doesn't list is reported, not removed.
+
+        Args:
+            storage: The storage settings.
+            exists: Whether the storage account exists yet.
+        """
+        body = {"properties": {"publicAccess": "None"}}
+        for name in storage.blob_containers:
+            path = self._blob_container_path(name)
+            current = self.arm.get(path, API_STORAGE) if exists else None
+            put = functools.partial(self.arm.send, "PUT", path, API_STORAGE, body)
+            what = f"blob container {name} in storage account {storage.account}"
+            if current is None:
+                self._add("create", what, put)
+            elif not _same((current.get("properties") or {}).get("publicAccess"), "None"):
+                self._add("update", f"{what} (public access)", put, "turns public access off")
+        if not exists:
+            return
+        listed = {name.lower() for name in storage.blob_containers}
+        for container in self.arm.list_all(
+            f"{self.storage_id}/blobServices/default/containers", API_STORAGE
+        ):
+            name = str(container["id"]).rsplit("/", 1)[-1]
+            # Names starting with $ are Azure's own, such as $logs.
+            if name.lower() not in listed and not name.startswith("$"):
+                self.plan.notes.append(
+                    f"blob container {name} in storage account {storage.account} is not in "
+                    "the config; it is left as it is, since removing it would delete its "
+                    "files."
+                )
 
     def _plan_identity(self, identity_id: str, name: str) -> bool:
         """Plan creating a user-assigned identity, or tagging one that has no repo's tag.
@@ -1672,6 +2167,7 @@ class Planner:
     def plan_identities(self) -> None:
         """Plan each identity the jobs run as, and its roles."""
         vault = self.config.key_vault
+        storage = self.config.storage
         for identity in self.config.identities:
             identity_id = self._identity_path(identity.name)
             exists = self._plan_identity(identity_id, identity.name)
@@ -1691,6 +2187,18 @@ class Planner:
                         "no longer listed in the config",
                     )
                 )
+            if storage is not None:
+                desired += [
+                    Grant(
+                        self.blob_role_name,
+                        self._blob_container_path(name),
+                        f"blob container {name} in storage account {storage.account}",
+                    )
+                    for name in identity.blob_containers
+                ]
+            # Across the whole resource group, so the grants also go when the config
+            # drops its storage account.
+            managed.append((self.blob_role_name, self.rg_id, "no longer listed in the config"))
             self._plan_roles(identity_id, identity.name, exists, desired, managed)
         if vault is not None and self.arm.get(self.vault_id, API_VAULTS) is None:
             raise AzureError(f"Key Vault {vault.name} does not exist in {vault.resource_group}.")
@@ -2067,7 +2575,8 @@ class Planner:
         """Plan removing what carries this repo's tag but the config no longer lists.
 
         Alert rules go first, then jobs, then identities, so nothing is removed while a
-        resource that uses it remains.
+        resource that uses it remains. A storage account is reported instead: removing
+        it would delete its files.
         """
         config = self.config
         detail = "carries this repo's tag, but is not in the config"
@@ -2107,6 +2616,14 @@ class Planner:
                     f"managed identity {name}, and every role it holds",
                     functools.partial(self._remove_identity, self._identity_path(name)),
                     detail,
+                )
+
+        account = config.storage.account.lower() if config.storage else None
+        for name in self._tagged("Microsoft.Storage/storageAccounts", API_STORAGE):
+            if name.lower() != account:
+                self.plan.notes.append(
+                    f"storage account {name} carries this repo's tag, but is not in the "
+                    "config; it is left as it is, since removing it would delete its files."
                 )
 
     def _remove_identity(self, identity_id: str) -> None:

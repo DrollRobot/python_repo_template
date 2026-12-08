@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `container_job`: `container_job.toml` states the version of its layout in
   `config_format`. The script stops at a file of another version, before it
   changes anything.
+- `container_job`: an optional `[storage]` table creates a storage account for
+  job output. Each job identity can add files to the blob containers it lists,
+  but can't read, overwrite or delete them. Files are deleted after
+  `retention_days`.
 - A `<template-only>` block can depend on a project's value, such as its
   Python version: `<template-only python="3.15|all-supported">`.
 - `scripts/new_release.py` releases a project: `uv run scripts/new_release.py

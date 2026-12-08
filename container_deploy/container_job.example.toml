@@ -31,6 +31,15 @@ environment = "cae-container-jobs"
 # The managed identity the image workflow signs in as.
 identity = "id-example-ci"
 
+[storage]
+# Optional: storage for job output.
+# Globally unique, 3 to 24 lowercase letters and digits.
+account = "stexamplejobs"
+# 3 to 63 lowercase letters, digits and single hyphens. One per job.
+blob_containers = ["weekly-reports"]
+# Days to keep each file. 1095 is three years.
+retention_days = 1095
+
 [key_vault]
 # Optional: must be in the [shared] subscription.
 name = "kv-example"
@@ -45,6 +54,8 @@ secrets = ["example-secret-name"]
 [[identity]]
 name = "id-example-weekly"
 secrets = ["example-secret-name", "example-report-secret-name"]
+# Optional: containers the identity will be granted access to
+blob_containers = ["weekly-reports"]
 
 # Add one [[job]] per scheduled job.
 [[job]]

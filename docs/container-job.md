@@ -55,11 +55,50 @@ and their roles, the jobs, the repo variables, a failed-run alert per job) and
 updates whatever differs from the file. To change a setting or add a job
 later, edit the file and run it again.
 
-## 3. Dropping a job
+## 3. Storage for job output
+
+A job's disk is deleted when its run ends. A job that writes files, such as a
+report, needs somewhere to keep them. The optional `[storage]` table creates a
+storage account for the repo, and its blob containers.
+
+- List every container under `[storage].blob_containers`. Then list each one
+  under `blob_containers` in the `[[identity]]` table of the job that writes
+  to it.
+- A container belongs to one identity, so a job can't add files to another
+  job's container.
+- The identities write with a custom role, `Storage Blob Data Creator
+  (<resource group>)`. It allows creating a new file and nothing else. A job
+  can't read, overwrite or delete a file, not even its own.
+- The role is defined once per resource group, and every repo whose jobs run
+  there uses it. Azure requires a custom role's name to be unique in the Entra
+  tenant. So two subscriptions in one tenant can't both use storage from
+  resource groups of the same name: the second run fails when it creates the
+  role.
+- The account accepts only Entra sign-ins. Shared key access and anonymous
+  reads are off.
+- Each file is deleted `retention_days` after it is written. A deleted file or
+  container can be restored for 30 days.
+- The script never removes a storage account or a container, since that would
+  delete its files. It reports one that the file no longer lists. Delete it
+  yourself once its files are no longer needed.
+
+The script never sets the account's firewall. The account accepts connections
+from any network, because the jobs don't run on a virtual network and reach it
+at its public address. Every request still needs an Entra sign-in that holds a
+role on the container.
+
+To upload a file, the package signs in as the job's managed identity, the same
+way it reads secrets (see step 1). Give the job its container's URL in
+`[job.env]`, and upload with the `azure-storage-blob` and `azure-identity`
+packages. Give each file a new name, such as one with the date in it: the role
+can't overwrite a file.
+
+## 4. Dropping a job
 
 Delete its `[[job]]` table, and its `[[identity]]` table if no other job runs
 as it, then run the script again. It removes the job, its alert rule, and the
-identity with every role the identity holds.
+identity with every role the identity holds. Its blob container and the files
+in it stay.
 
 The resource group is shared with other repos' jobs. The script tells this
 repo's resources from theirs by an Azure resource tag,
@@ -68,7 +107,7 @@ alert rule and identity it manages. It removes only resources that carry this
 repo's tag, and it stops when a name in the file belongs to a resource with
 another repo's tag.
 
-## 4. The shared registry
+## 5. The shared registry
 
 The registry is shared with other repos' jobs too. Each repo's image has its
 own name in it, the GitHub repo's name, and every registry role the script
@@ -87,7 +126,7 @@ mode. To switch one:
    --role-assignment-mode rbac-abac`.
 2. Run the script in every repo that uses the registry.
 
-## 5. How the image gets there
+## 6. How the image gets there
 
 The first jobs start on Microsoft's quickstart image. Each push to `main` then
 builds the package's image, publishes it, and points every job at it. A job

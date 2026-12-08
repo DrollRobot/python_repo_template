@@ -30,6 +30,8 @@ JOBS = "Microsoft.App/jobs"
 RULES = "Microsoft.Insights/scheduledQueryRules"
 IDENTITIES = "Microsoft.ManagedIdentity/userAssignedIdentities"
 REGISTRIES = "Microsoft.ContainerRegistry/registries"
+STORAGE = "Microsoft.Storage/storageAccounts"
+CONTAINERS = "blobServices/default/containers"
 
 READER = container_job.ROLE_IMAGE_READER
 WRITER = container_job.ROLE_IMAGE_WRITER
@@ -58,6 +60,8 @@ class FakeAzure:
         self.resources: dict[str, dict[str, Any]] = {}
         self.unregistered: set[str] = set()
         self.writes: list[tuple[str, str]] = []
+        # Storage account names held outside the subscription.
+        self.taken: set[str] = set()
 
     def add(self, path: str, resource: dict[str, Any]) -> None:
         self.resources[path.lower()] = {"id": path, **resource}
@@ -95,6 +99,12 @@ class FakeAzure:
             ]
             return self._reply(200, {"value": found})
         if method == "GET" and key.endswith(tuple(f"/{kind.lower()}" for kind in _KINDS)):
+            # The script must not depend on Azure listing a type whose provider is not
+            # registered, so the fake refuses to.
+            namespace = path.split("/providers/", 1)[1].split("/", 1)[0]
+            if namespace in self.unregistered:
+                error = {"code": "MissingSubscriptionRegistration", "message": namespace}
+                return self._reply(409, {"error": error})
             # A resource group's resources of one type; their child resources are left out.
             members = [
                 r
@@ -112,6 +122,10 @@ class FakeAzure:
             return self._reply(200, {})
         if method == "POST" and key.endswith("/sharedkeys"):
             return self._reply(200, {"primarySharedKey": "shared-key"})
+        if method == "POST" and key.endswith("/microsoft.storage/checknameavailability"):
+            available = payload["name"] not in self.taken
+            message = None if available else "The storage account named x is already taken."
+            return self._reply(200, {"nameAvailable": available, "message": message})
         if method == "GET":
             resource = self.resources.get(key)
             return self._reply(200, resource) if resource else self._reply(404, {"error": {}})
@@ -121,6 +135,8 @@ class FakeAzure:
         if method == "PATCH":
             current = self.resources[key]
             current["properties"] = {**current.get("properties", {}), **payload["properties"]}
+            if "tags" in payload:
+                current["tags"] = payload["tags"]
             return self._reply(200, current)
         if method == "PUT":
             resource = {"id": path, **payload}
@@ -144,7 +160,7 @@ class FakeAzure:
         raise AssertionError(f"unhandled {method} {path}")
 
 
-_KINDS = (JOBS, RULES, IDENTITIES)
+_KINDS = (JOBS, RULES, IDENTITIES, STORAGE, CONTAINERS)
 
 
 class FakeGitHub:
@@ -327,6 +343,13 @@ def test_the_example_config_loads(config: container_job.Config) -> None:
         "id-example-daily": ("example-secret-name",),
         "id-example-weekly": ("example-secret-name", "example-report-secret-name"),
     }
+    assert config.storage == container_job.Storage(
+        account="stexamplejobs", blob_containers=("weekly-reports",), retention_days=1095
+    )
+    assert {identity.name: identity.blob_containers for identity in config.identities} == {
+        "id-example-daily": (),
+        "id-example-weekly": ("weekly-reports",),
+    }
 
 
 @pytest.mark.unit
@@ -386,6 +409,33 @@ def test_the_example_config_loads(config: container_job.Config) -> None:
             'name = "id-example-weekly"',
             'name = "ID-EXAMPLE-DAILY"',
             r"More than one \[\[identity\]\] table has the name id-example-daily",
+        ),
+        # The first blob_containers in the file is [storage]'s.
+        ('account = "stexamplejobs"', 'account = "st-example"', r"\[storage\]\.account must be"),
+        ('account = "stexamplejobs"', 'account = "st"', r"\[storage\]\.account must be"),
+        ("blob_containers = [", "blob_containers = ['Reports', ", r"has 'Reports'"),
+        ("blob_containers = [", "blob_containers = ['re--ports', ", r"has 're--ports'"),
+        ('blob_containers = ["weekly-reports"]', "blob_containers = []", r"at least one container"),
+        (
+            "blob_containers = [",
+            "blob_containers = ['weekly-reports', ",
+            r"lists weekly-reports twice",
+        ),
+        ("retention_days = 1095", "retention_days = 0", r"retention_days must be a positive"),
+        ("retention_days = 1095", "retention_days = '3y'", r"retention_days must be a positive"),
+        ("retention_days = 1095", "retention_days = true", r"retention_days must be a positive"),
+        ("retention_days = 1095\n", "retention_days = 1095\nsku = 'x'\n", r"unknown key\(s\) sku"),
+        ("[storage]\n", "[[storage]]\n", r"\[storage\] is missing or is not a table"),
+        (
+            # The identity's, the one followed by a blank line.
+            'blob_containers = ["weekly-reports"]\n\n',
+            'blob_containers = ["logs"]\n\n',
+            r"\[identity 2\] lists blob container\(s\) logs, which \[storage\]\.blob_containers",
+        ),
+        (
+            'secrets = ["example-secret-name"]\n',
+            'secrets = ["example-secret-name"]\nblob_containers = ["weekly-reports"]\n',
+            r"More than one \[\[identity\]\] table lists the blob container weekly-reports",
         ),
     ],
 )
@@ -453,6 +503,38 @@ def test_load_config_allows_leaving_out_the_key_vault(tmp_path: Path) -> None:
 
     assert loaded.key_vault is None
     assert [identity.secrets for identity in loaded.identities] == [(), ()]
+
+
+def _without_storage(text: str) -> str:
+    start, end = _line_start(text, "[storage]"), _line_start(text, "[key_vault]")
+    return text[:start] + text[end:]
+
+
+@pytest.mark.unit
+def test_load_config_allows_leaving_out_storage(tmp_path: Path) -> None:
+    lines = _without_storage(EXAMPLE.read_text(encoding="utf-8")).splitlines(keepends=True)
+    path = tmp_path / "job.toml"
+    path.write_text(
+        "".join(line for line in lines if not line.startswith("blob_containers = ")),
+        encoding="utf-8",
+    )
+
+    loaded = container_job.load_config(path)
+
+    assert loaded.storage is None
+    assert [identity.blob_containers for identity in loaded.identities] == [(), ()]
+
+
+@pytest.mark.unit
+def test_load_config_refuses_blob_containers_without_storage(tmp_path: Path) -> None:
+    path = tmp_path / "job.toml"
+    path.write_text(_without_storage(EXAMPLE.read_text(encoding="utf-8")), encoding="utf-8")
+
+    with pytest.raises(
+        container_job.ConfigError,
+        match=r"\[identity 2\] lists blob_containers, but the file has no \[storage\]",
+    ):
+        container_job.load_config(path)
 
 
 @pytest.mark.unit
@@ -894,6 +976,7 @@ def test_other_repos_jobs_and_untagged_ones_are_left_alone(
         (JOBS, "job-example-daily", r"Job job-example-daily belongs to the repo owner/other"),
         (IDENTITIES, "id-example-weekly", r"Managed identity id-example-weekly belongs to"),
         (RULES, "alert-job-example-daily-failed", r"Alert alert-job-example-daily-failed belongs"),
+        (STORAGE, "stexamplejobs", r"Storage account stexamplejobs belongs to the repo"),
     ],
 )
 def test_a_name_another_repo_uses_stops_the_run(
@@ -932,6 +1015,7 @@ def test_resources_from_before_the_tag_are_tagged_and_keep_their_roles(
         ("update", "managed identity id-example-ci (tag)"),
         ("update", "managed identity id-example-daily (tag)"),
         ("update", "managed identity id-example-weekly (tag)"),
+        ("update", "storage account stexamplejobs (tag)"),
     ]
     container_job.apply(plan)
     assert _planner(config, azure, github).plan_all().changes == []
@@ -1006,6 +1090,339 @@ def test_a_new_environment_is_on_azures_default_network_with_public_access_off(
     # Nothing on a network of its own: no network resources, and no network provider.
     assert not [path for path in azure.resources if "/microsoft.network/" in path]
     assert azure.unregistered == {"Microsoft.Network"}
+
+
+# region storage
+
+
+def _storage(azure: FakeAzure, config: container_job.Config) -> dict[str, Any]:
+    assert config.storage is not None
+    return _resource(azure, config, STORAGE, config.storage.account)
+
+
+def _child(azure: FakeAzure, config: container_job.Config, child: str) -> dict[str, Any]:
+    """Return a resource below the storage account, such as its lifecycle policy."""
+    assert config.storage is not None
+    return azure.resources[f"{_path(config, STORAGE, config.storage.account)}/{child}".lower()]
+
+
+def _blob_role(azure: FakeAzure) -> dict[str, Any]:
+    """Return the blob role's definition: the one custom role definition."""
+    found = [
+        r
+        for k, r in azure.resources.items()
+        if "/roledefinitions/" in k and "/resourcegroups/" in k
+    ]
+    assert len(found) == 1
+    return found[0]
+
+
+def _blob_roles(azure: FakeAzure, config: container_job.Config, identity: str) -> list[str]:
+    """Return the blob containers an identity holds the blob role on."""
+    principal = _resource(azure, config, IDENTITIES, identity)["properties"]["principalId"]
+    role_id = _blob_role(azure)["id"].replace(f"/resourceGroups/{config.shared.resource_group}", "")
+    return sorted(
+        r["properties"]["scope"].rsplit("/", 1)[-1]
+        for k, r in azure.resources.items()
+        if "/roleassignments/" in k
+        and r["properties"]["principalId"] == principal
+        and r["properties"]["roleDefinitionId"] == role_id
+    )
+
+
+def _with_storage(config: container_job.Config, **changes: Any) -> container_job.Config:
+    """Return the config with its storage settings changed."""
+    assert config.storage is not None
+    return replace(config, storage=replace(config.storage, **changes))
+
+
+def _no_storage(config: container_job.Config) -> container_job.Config:
+    """Return the config with no [storage] table, and no identity listing a container."""
+    identities = tuple(replace(identity, blob_containers=()) for identity in config.identities)
+    return replace(config, storage=None, identities=identities)
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_a_new_storage_account_takes_only_entra_sign_ins(config: container_job.Config) -> None:
+    azure, _, _ = _built(config)
+
+    account = _storage(azure, config)
+    properties = account["properties"]
+
+    assert account["tags"] == {container_job.REPOSITORY_TAG: "owner/name"}
+    assert properties["allowSharedKeyAccess"] is False
+    assert properties["allowBlobPublicAccess"] is False
+    assert properties["minimumTlsVersion"] == "TLS1_2"
+    assert properties["encryption"]["requireInfrastructureEncryption"] is True
+    assert properties["publicNetworkAccess"] == "Enabled"
+    # The firewall is Azure's default, and the person running this sets it.
+    assert "networkAcls" not in properties
+    container = _child(azure, config, f"{CONTAINERS}/weekly-reports")
+    assert container["properties"]["publicAccess"] == "None"
+    soft_delete = _child(azure, config, "blobServices/default")["properties"]
+    assert soft_delete["deleteRetentionPolicy"] == {
+        "enabled": True,
+        "days": 30,
+        "allowPermanentDelete": False,
+    }
+    assert soft_delete["containerDeleteRetentionPolicy"] == {"enabled": True, "days": 30}
+    rules = _child(azure, config, "managementPolicies/default")["properties"]["policy"]["rules"]
+    assert [rule["name"] for rule in rules] == ["delete-after-retention"]
+    assert rules[0]["definition"]["actions"] == {
+        "baseBlob": {"delete": {"daysAfterCreationGreaterThan": 1095}}
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_identities_can_only_create_blobs_in_the_containers_they_list(
+    config: container_job.Config,
+) -> None:
+    azure, _, _ = _built(config)
+
+    role = _blob_role(azure)["properties"]
+
+    assert role["roleName"] == "Storage Blob Data Creator (rg-container-jobs)"
+    assert role["permissions"] == [
+        {
+            "actions": [],
+            "notActions": [],
+            "dataActions": [
+                "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"
+            ],
+            "notDataActions": [],
+        }
+    ]
+    assert role["assignableScopes"] == [
+        f"/subscriptions/{config.shared.subscription}/resourceGroups/rg-container-jobs"
+    ]
+    assert _blob_roles(azure, config, "id-example-weekly") == ["weekly-reports"]
+    assert _blob_roles(azure, config, "id-example-daily") == []
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_a_config_without_storage_makes_no_storage(config: container_job.Config) -> None:
+    azure, github = FakeAzure(), FakeGitHub()
+    azure.unregistered = {"Microsoft.Storage"}
+    _vault(azure, config)
+    plain = _no_storage(config)
+
+    plan = _planner(plain, azure, github).plan_all()
+
+    assert not any("storage" in c.what.lower() or "blob" in c.what.lower() for c in plan.changes)
+    container_job.apply(plan)
+    assert not [path for path in azure.resources if "/microsoft.storage/" in path]
+    assert azure.unregistered == {"Microsoft.Storage"}
+    # Again, with the resource group in place for the cleanup to look in.
+    assert _planner(plain, azure, github).plan_all().changes == []
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_storage_settings_changed_by_hand_are_set_back_and_the_firewall_left_alone(
+    config: container_job.Config,
+) -> None:
+    azure, github, _ = _built(config)
+    properties = _storage(azure, config)["properties"]
+    properties["allowSharedKeyAccess"] = None  # what Azure returns when never set: allowed
+    acls = {"defaultAction": "Deny", "ipRules": [{"value": "203.0.113.7", "action": "Allow"}]}
+    properties["networkAcls"] = acls
+
+    plan = _planner(config, azure, github).plan_all()
+
+    assert [(c.kind, c.what, c.detail) for c in plan.changes] == [
+        (
+            "update",
+            "storage account stexamplejobs (allowSharedKeyAccess)",
+            "allowSharedKeyAccess: None -> False",
+        )
+    ]
+    container_job.apply(plan)
+    properties = _storage(azure, config)["properties"]
+    assert properties["allowSharedKeyAccess"] is False
+    assert properties["networkAcls"] == acls
+    assert _planner(config, azure, github).plan_all().changes == []
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_a_dropped_container_is_reported_and_kept_and_its_role_removed(
+    config: container_job.Config,
+) -> None:
+    two = _with_identity(
+        _with_storage(config, blob_containers=("weekly-reports", "archive")),
+        "id-example-weekly",
+        blob_containers=("weekly-reports", "archive"),
+    )
+    azure, github, _ = _built(two)
+    assert _blob_roles(azure, two, "id-example-weekly") == ["archive", "weekly-reports"]
+
+    plan = _planner(config, azure, github).plan_all()
+
+    assert _changes(plan) == [
+        (
+            "remove",
+            "role Storage Blob Data Creator (rg-container-jobs) on archive for id-example-weekly",
+        )
+    ]
+    assert any("blob container archive" in note for note in plan.notes)
+    container_job.apply(plan)
+    assert _child(azure, config, f"{CONTAINERS}/archive")
+    assert _blob_roles(azure, config, "id-example-weekly") == ["weekly-reports"]
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_a_dropped_storage_account_is_reported_and_kept_and_its_roles_removed(
+    config: container_job.Config,
+) -> None:
+    azure, github, _ = _built(config)
+    plain = _no_storage(config)
+
+    plan = _planner(plain, azure, github).plan_all()
+
+    assert _changes(plan) == [
+        (
+            "remove",
+            "role Storage Blob Data Creator (rg-container-jobs) on weekly-reports for "
+            "id-example-weekly",
+        )
+    ]
+    assert any(note.startswith("storage account stexamplejobs carries") for note in plan.notes)
+    container_job.apply(plan)
+    assert _storage(azure, config)
+    assert _blob_roles(azure, config, "id-example-weekly") == []
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_a_changed_retention_replaces_the_policy_and_rules_added_by_hand(
+    config: container_job.Config,
+) -> None:
+    azure, github, _ = _built(config)
+    policy = _child(azure, config, "managementPolicies/default")["properties"]["policy"]
+    policy["rules"].append({"name": "quick-delete", "enabled": True, "definition": {}})
+    changed = _with_storage(config, retention_days=365)
+
+    plan = _planner(changed, azure, github).plan_all()
+
+    assert [(c.kind, c.what, c.detail) for c in plan.changes] == [
+        (
+            "update",
+            "retention on storage account stexamplejobs: delete each file 365 days after it is "
+            "written",
+            "removes the rule(s) quick-delete",
+        )
+    ]
+    container_job.apply(plan)
+    rules = _child(azure, config, "managementPolicies/default")["properties"]["policy"]["rules"]
+    assert [rule["name"] for rule in rules] == ["delete-after-retention"]
+    assert rules[0]["definition"]["actions"]["baseBlob"]["delete"] == {
+        "daysAfterCreationGreaterThan": 365
+    }
+    assert _planner(changed, azure, github).plan_all().changes == []
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_soft_delete_and_container_access_changed_by_hand_are_set_back(
+    config: container_job.Config,
+) -> None:
+    azure, github, _ = _built(config)
+    service = _child(azure, config, "blobServices/default")["properties"]
+    service["deleteRetentionPolicy"] = {"enabled": False}
+    _child(azure, config, f"{CONTAINERS}/weekly-reports")["properties"]["publicAccess"] = "Blob"
+
+    plan = _planner(config, azure, github).plan_all()
+
+    assert _changes(plan) == [
+        (
+            "update",
+            "blob container weekly-reports in storage account stexamplejobs (public access)",
+        ),
+        (
+            "update",
+            "soft delete on storage account stexamplejobs (30 days to restore a deleted file or "
+            "container)",
+        ),
+    ]
+    container_job.apply(plan)
+    assert _planner(config, azure, github).plan_all().changes == []
+
+
+@pytest.mark.integration
+@pytest.mark.acceptance
+def test_a_blob_role_given_overwrite_by_hand_is_set_back_and_keeps_other_scopes(
+    config: container_job.Config,
+) -> None:
+    azure, github, _ = _built(config)
+    role = _blob_role(azure)["properties"]
+    overwrite = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write"
+    role["permissions"][0]["dataActions"].append(overwrite)
+    role["assignableScopes"].append("/subscriptions/other")
+
+    plan = _planner(config, azure, github).plan_all()
+
+    assert _changes(plan) == [
+        (
+            "update",
+            "custom role Storage Blob Data Creator (rg-container-jobs) (create blobs; no read, "
+            "overwrite or delete)",
+        )
+    ]
+    container_job.apply(plan)
+    role = _blob_role(azure)["properties"]
+    assert role["permissions"][0]["dataActions"] == [
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"
+    ]
+    assert role["assignableScopes"][1] == "/subscriptions/other"
+    assert _planner(config, azure, github).plan_all().changes == []
+
+
+@pytest.mark.integration
+@pytest.mark.regression
+def test_a_blob_role_with_another_description_is_set_back(config: container_job.Config) -> None:
+    azure, github, _ = _built(config)
+    role = _blob_role(azure)["properties"]
+    wanted = role["description"]
+    role["description"] = "Managed by scripts/container_job.py."
+
+    plan = _planner(config, azure, github).plan_all()
+
+    assert [(c.kind, c.detail) for c in plan.changes] == [
+        ("update", "its name, description, permissions or scopes differ")
+    ]
+    container_job.apply(plan)
+    assert _blob_role(azure)["properties"]["description"] == wanted
+    assert wanted.endswith("Managed by container_deploy/container_job.py.")
+
+
+@pytest.mark.integration
+def test_a_taken_storage_account_name_stops_the_run(config: container_job.Config) -> None:
+    azure, github = FakeAzure(), FakeGitHub()
+    _vault(azure, config)
+    azure.taken = {"stexamplejobs"}
+
+    with pytest.raises(container_job.AzureError, match=r"stexamplejobs can't be used: The st"):
+        _planner(config, azure, github).plan_all()
+
+
+@pytest.mark.integration
+def test_the_name_check_waits_for_the_storage_provider(config: container_job.Config) -> None:
+    azure, github = FakeAzure(), FakeGitHub()
+    _vault(azure, config)
+    azure.unregistered = {"Microsoft.Storage"}
+
+    plan = _planner(config, azure, github).plan_all()
+
+    assert (
+        "POST",
+        f"/subscriptions/{config.shared.subscription}/providers/Microsoft.Storage/"
+        "checkNameAvailability",
+    ) not in azure.writes
+    assert plan.changes[0].what == "register resource provider Microsoft.Storage"
 
 
 # region client
