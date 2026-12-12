@@ -3,147 +3,80 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and versions follow `major.minor.patch`, but minor releases may include breaking
+changes (see the [README](README.md)).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-12 - Releases, multi-job containers and optional secrets
+
 ### Added
 
-- `config_system`: optional secrets. `secret(help=..., required=False)`
-  declares a secret annotated `str | None` that is `None`, not an error,
-  when no layer has it. `init` asks whether to set up each one; declining
-  stores neither a name nor a value. `show` prints an unset one as `None`.
-- `new` creates an empty `.local/` folder in the project.
-- A test that checks for non-ascii characters. (optional, controlled by
-  the `ascii_only` setting)
-- `scripts/wait_for_ci.py`, which waits for every GitHub Actions job on a
-  pushed commit and reports the result in its exit code. It reads GitHub
-  through gh, or signed out for public repositories. `CONTRIBUTING.md`
-  requires every job to pass after a push.
-- `container_job`: a repo can run several jobs. They share the repo's one
-  image and differ in schedule, arguments and identity. A job added later
-  starts on the image the others already run.
-- `container_job`: `container_deploy/container_job.py` removes a job, alert rule or
-  identity that its config file no longer lists. It tags each one it manages
-  with the repo's name (`container-job-repository`), removes only resources
-  with this repo's tag, and stops when a name in the file belongs to another
-  repo's resource.
-- Dependabot assigns its pull requests to your GitHub user, so you are
-  notified of each one.
-- `container_job`: `container_job.toml` states the version of its layout in
-  `config_format`. The script stops at a file of another version, before it
-  changes anything.
-- `container_job`: an optional `[storage]` table creates a storage account for
-  job output. Each job identity can add files to the blob containers it lists,
-  but can't read, overwrite or delete them. Files are deleted after
-  `retention_days`.
-- A `<template-only>` block can depend on a project's value, such as its
-  Python version: `<template-only python="3.15|all-supported">`.
-- `scripts/new_release.py` releases a project: `uv run scripts/new_release.py
-  --version X.Y.Z` merges into `main`, sets the version, tags and pushes. It
-  runs the project's optional release steps: `scripts/release/pre_tag.py`
-  before the merge, `build.py` after the version change (the tracked files it
-  changes go into the release commit), and `post_tag.py` after the push. It
-  replaces `push_new_tag_to_main.py`, removed in 2.0.0. `AGENTS.RELEASING.md`
-  has agents point you to it.
+- `config_system`: optional secrets, with `secret(required=False)`.
+- `scripts/new_release.py` releases a project, running optional steps in
+  `scripts/release/`.
+- `scripts/wait_for_ci.py` waits for a pushed commit's GitHub Actions jobs.
+- `container_job`: a repo can run several jobs from one image.
+- `container_job`: an optional storage account for job output.
+- `container_job`: the script removes resources its config no longer lists.
+- An optional test that fails on non-ASCII characters (`ascii_only`).
+- `<template-only>` blocks can depend on a project value, such as its Python
+  version.
+- `new` creates an empty `.local/` folder.
+- Dependabot assigns its pull requests to your GitHub user.
 
 ### Changed
 
-- The commit rules moved from `AGENTS.COMMITTING.md` into a Commits section of
-  `CONTRIBUTING.md`, for people and agents alike. They ask for small atomic
-  commits and say what a message should hold. Agents no longer stop for
-  approval before each commit. `update` deletes `AGENTS.COMMITTING.md`.
-- `CONTRIBUTING.md` is part of every project. The `contributing_guide` option
-  is gone: `update` removes it from `.template.toml` and says why.
-- **Breaking:** `container_job`: the setup script and its example config moved
-  from `scripts/` to `container_deploy/`, where the repo commits its own config,
-  `container_job.toml`. With no path given, the script reads that file, or else
-  `.local/container_deploy/container_job.toml`, kept out of git.
-- **Breaking:** the config file of `container_deploy/container_job.py` has a new
-  layout. Jobs are `[[job]]` tables and the identities they run as are
-  `[[identity]]` tables, each listing the Key Vault secrets it may read. The
-  CI identity moves from `[job].ci_identity` to `[ci].identity`, the secrets
-  from `[key_vault].secrets` to each identity, and the alert rule's name from
-  `[alert].rule` to each job's `alert_rule`.
-- **Breaking:** the image workflow reads the repo variable
-  `CONTAINER_APP_JOBS`, every job's name, in place of `CONTAINER_APP_JOB`.
-  `container_deploy/container_job.py` sets it.
-- **Breaking:** `container_job`: the Container Apps environment runs on Azure's
-  default network, with public network access off, so Azure bills no load
-  balancer or public IP address for it. To move a project's jobs: in
-  `container_job.toml`, add `config_format = 2`, delete `vnet`,
-  `vnet_address_prefix`, `subnet` and `subnet_address_prefix`, and set
-  `environment` to a new name. Set the Key Vault's firewall to allow all
-  networks. Delete the jobs, run the script to create them in the new
-  environment, and put each job back on its image. Delete the old environment
-  and virtual network once no project's jobs run in it.
-- CI installs the newest uv that meets `required-version` in `pyproject.toml`,
-  in place of a pinned 0.13.x.
-- `tests/test_unwanted_strings.py` scans only the files git would commit.
-- ruff gives `.local/tests` the same exemptions as `tests`.
-- Coverage also measures the Python child processes the tests start.
-- Coverage also measures the Python child processes the tests start, such as
-  the integration tests that run `scripts/new_release.py`.
-- Coverage data files go in `.coverage-data/`, not the repo root.
-- `config_system`: a secret works without a storage name in `config.toml`.
-  It is looked up under the schema's `default_secret_name`, or the field
-  name.
-- **Breaking:** a project's links use its GitHub repository's name, which
-  `new` asks for. Before its next `update`, an existing project needs
-  `repo = "<repository name>"` under `[values]` in `.template.toml`.
-- **Breaking:** a project's links use its GitHub repository's owner, which
-  `new` asks for, so a repo owned by an organization links correctly. Before
-  its next `update`, an existing project needs `repo_owner = "<owner>"` under
-  `[values]` in `.template.toml`.
-- `AGENTS.RELEASING.md` has agents finish the changelog from its `[Unreleased]`
-  section and confirm the version with you, instead of rebuilding it from the
-  commit log.
-- `AGENTS.RELEASING.md` has agents report newer tags of git dependencies and a
-  newer `uv-build`, which `uv tree --outdated` does not check.
-- Dependabot no longer opens major updates of Python packages, or minor updates
-  of ruff, tomlkit and uv-build, which are below 1.0. ruff and tomlkit are
-  bounded to their current minor version, so `uv lock --upgrade` doesn't
-  install their next minor release either.
+- **Breaking:** before its next `update`, an existing project needs
+  `repo = "<repository name>"` and `repo_owner = "<owner>"` under `[values]`
+  in `.template.toml`.
+- **Breaking:** `container_job`: the script and its config moved from
+  `scripts/` to `container_deploy/`. Commit your config as
+  `container_deploy/container_job.toml`.
+- **Breaking:** `container_job`: new config layout, versioned by
+  `config_format`. Move `[job].ci_identity` to `[ci].identity`,
+  `[key_vault].secrets` to each `[[identity]]`, and `[alert].rule` to each
+  `[[job]]`'s `alert_rule`.
+- **Breaking:** `container_job`: the image workflow reads the repo variable
+  `CONTAINER_APP_JOBS` in place of `CONTAINER_APP_JOB`. The script sets it.
+- **Breaking:** `container_job`: jobs run on Azure's default network, which
+  costs less. To move: set `config_format = 2`, delete the `vnet*` and
+  `subnet*` keys, give `environment` a new name, and allow all networks on the
+  Key Vault firewall. Delete the jobs, re-run the script, and redeploy each
+  image. Then delete the old environment and virtual network.
+- Commit rules moved from `AGENTS.COMMITTING.md` into `CONTRIBUTING.md`, which
+  every project now has. `update` removes the old file and the
+  `contributing_guide` option.
+- `config_system`: a secret with no storage name in `config.toml` uses its
+  default name.
+- CI installs the newest uv allowed by `required-version`.
+- Dependabot and `uv lock --upgrade` no longer pick up breaking upgrades.
+- `AGENTS.RELEASING.md` audits with `audit-dependencies --fix` and finishes
+  the changelog from `[Unreleased]`.
 
 ### Fixed
 
-- `update` no longer overwrites a project's private git dependency settings
-  in its workflows and `dependabot.yml`.
-- `.gitignore` ignores env files again (`*.env*`), except `.env.example`.
-  They often hold secrets.
-- Projects without `secret_storage` no longer carry its tests, which skipped
-  on every run.
-- `config_system`: `show` prints every setting even when some are missing or
-  invalid, then lists the problems.
-- `config_system`: with a config file present, a missing-value error names
-  the `set` or `set-secret` command to run, not `init`.
-- On Windows, `new` and `update` write `.template.toml` with LF line endings.
-- The live test of `scripts/wait_for_ci.py` passes on a commit with no
-  workflow runs.
-- `CONTRIBUTING.md` gives the project's clone URL.
-- `CONTRIBUTING.md` sends pull requests to `develop`, and its setup installs
-  the pre-push hook.
+- `update` keeps a project's private git dependency settings.
+- `.gitignore` ignores env files again, except `.env.example`.
+- Projects without `secret_storage` no longer get its tests.
+- `config_system`: `show` prints every setting even when some are invalid.
+- `config_system`: missing-value errors name the right `set` command.
+- `new` and `update` write `.template.toml` with LF line endings on Windows.
+- `CONTRIBUTING.md` gives the right clone URL and targets `develop`.
 - CI, the security audit and the image build run on every pull request.
-- `new`'s next steps create the `develop` branch, which Dependabot targets.
-- The agent rules in `AGENTS.md` and `AGENTS.TESTING.md` cover only the
-  features a project has, and name its real paths.
-- `mkdocs`: the docs home page installs from the project's repo, not PyPI.
+- `new`'s next steps create the `develop` branch.
+- Agent rules cover only a project's own features.
+- `mkdocs`: the docs home page installs from the project's repo.
+- `uv sync` works on Windows without a C compiler.
 
 ### Security
 
-- **Breaking:** `container_job`: a repo's registry roles reach its own image
-  alone, so one repo's CI can't replace the image another repo's jobs run.
-  `container_deploy/container_job.py` grants the jobs' identities `Container
-  Registry Repository Reader` and the CI identity `Container Registry Repository
-  Writer`, each limited to the image named after the GitHub repo, in place of
-  `AcrPull` and `AcrPush` on the whole registry, and removes those. This needs
-  the registry's role assignment mode to be "RBAC Registry + ABAC Repository
-  Permissions": a registry the script creates is in it, and the script stops
-  at an existing registry that is not and prints the command that switches it.
-- `container_job`: the image workflow points the jobs at the image by its hash
-  (digest), not by an image tag, which can be moved to another image later.
-- `AGENTS.RELEASING.md` tells agents never to keep a vulnerable dependency to
-  keep support for an older Python.
+- **Breaking:** `container_job`: each repo's registry roles reach only its own
+  image. An existing registry needs role assignment mode "RBAC Registry + ABAC
+  Repository Permissions"; the script prints the command to switch it.
+- `container_job`: jobs pull their image by digest, not by tag.
+- Security floors for 15 transitive dependencies.
+- `filelock` raised to `>=4.3.0` (GHSA-22wc-j8c9-7gxg and others).
 
 ## [2.0.0] - 2026-11-09 - Template sync
 
@@ -602,7 +535,8 @@ Initial release: a Python project template scaffold.
   scaffolding for settings and keyring-backed credentials.
 - `AGENTS.md` agent instructions.
 
-[Unreleased]: https://github.com/DrollRobot/python_repo_template/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/DrollRobot/python_repo_template/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/DrollRobot/python_repo_template/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/DrollRobot/python_repo_template/compare/v1.16.0...v2.0.0
 [1.16.0]: https://github.com/DrollRobot/python_repo_template/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/DrollRobot/python_repo_template/compare/v1.14.0...v1.15.0

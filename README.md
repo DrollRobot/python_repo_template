@@ -9,6 +9,9 @@ most commonly used tools and community best practices.
 It's mostly for personal use. But maybe others will have suggestions? Or find it
 useful themselves?
 
+Versions follow `major.minor.patch`, but minor releases may include breaking changes.
+Check the [changelog](CHANGELOG.md)'s **Breaking** entries before upgrading.
+
 # Tool choices
 Based on personal preference, and what I understand are the most widely used
 tools in the Python ecosystem.
