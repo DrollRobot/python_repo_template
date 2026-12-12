@@ -39,4 +39,4 @@ A project keeps the Python version it was created with when the template moves
 on. To move it, change `python` in `.template.toml` and run `update`, which
 rewrites the managed files. Then make the same change by hand in the merge
 files that name the version (`pyproject.toml`, `.python-version`, and
-`CONTRIBUTING.md` if you have it), since `update` keeps your copies of those.
+`CONTRIBUTING.md`), since `update` keeps your copies of those.

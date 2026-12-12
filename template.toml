@@ -138,6 +138,7 @@ managed = [
   "tests/test_new_release_integration.py",
 ]
 merge = [
+  "CONTRIBUTING.md",                 # project layout and conventions
   "AGENTS.md",                       # Package Purpose and project rules
   "pyproject.toml",                  # dependencies, version, coverage floor
   ".gitignore",                      # projects add their own ignores
@@ -231,10 +232,6 @@ merge = ["tests/test_ascii_only.py"]  # projects add exempt paths
 [features.security_policy]
 description = "SECURITY.md"
 merge = ["SECURITY.md"]
-
-[features.contributing_guide]
-description = "CONTRIBUTING.md"
-merge = ["CONTRIBUTING.md"]
 
 [features.container_job]
 description = "scheduled Azure Container Apps job: image, image workflow, setup script"

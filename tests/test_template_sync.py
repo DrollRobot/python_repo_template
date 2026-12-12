@@ -1312,6 +1312,67 @@ def test_update_records_new_feature(synced: Fixture) -> None:
     assert "lint is unset" not in out
 
 
+def _name_a_retired_feature(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retire ``old_guide`` and record it in the child's config, as an old child would."""
+    monkeypatch.setitem(ts.RETIRED_FEATURES, "old_guide", "the guide is now always included")
+    text = fx.read(".template.toml").replace(
+        "[features]\n", "[features]\n# the old guide\nold_guide = true\n", 1
+    )
+    write(fx.child, ".template.toml", text)
+    fx.child_commit("name a retired feature")
+
+
+@pytest.mark.integration
+@pytest.mark.regression
+def test_check_skips_a_retired_feature(synced: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx = synced
+    _name_a_retired_feature(fx, monkeypatch)
+    code, _out, err = fx.check()
+    assert code == 0, err
+    assert "unknown key" not in err
+
+
+@pytest.mark.integration
+@pytest.mark.regression
+def test_update_removes_a_retired_feature_and_says_why(
+    synced: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fx = synced
+    _name_a_retired_feature(fx, monkeypatch)
+    code, out, err = fx.update()
+    assert code == 0, err
+    assert "removed from .template.toml: old_guide (the guide is now always included)" in out
+    text = fx.read(".template.toml")
+    assert "old_guide" not in text
+    assert "# the old guide" not in text
+    assert b"\r" not in (fx.child / ".template.toml").read_bytes()
+
+
+@pytest.mark.unit
+def test_without_retired_features_touches_only_the_features_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(ts.RETIRED_FEATURES, "gone", "why")
+    text = (
+        '[values]\ngone = "a value, not a feature"\n\n'
+        "[features]\n"
+        + "\n".join(ts.FEATURES_COMMENT)
+        + "\n# about gone\ngone = true\nkept = false\n"
+    )
+    new, removed = ts.without_retired_features(text)
+    assert removed == ["gone"]
+    assert new == (
+        '[values]\ngone = "a value, not a feature"\n\n'
+        "[features]\n" + "\n".join(ts.FEATURES_COMMENT) + "\nkept = false\n"
+    )
+
+
+@pytest.mark.unit
+def test_no_retired_feature_is_a_live_feature() -> None:
+    manifest = ts.load_manifest(Path(__file__).resolve().parent.parent)
+    assert set(ts.RETIRED_FEATURES).isdisjoint(manifest.features)
+
+
 @pytest.mark.integration
 def test_child_config_is_written_with_lf(synced: Fixture) -> None:
     # Children commit LF (.gitattributes). Only a Windows run can catch a CRLF write.

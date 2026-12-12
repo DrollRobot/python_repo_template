@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `CONTRIBUTING.md` is part of every project. The `contributing_guide` option
+  is gone: `update` removes it from `.template.toml` and says why.
 - **Breaking:** `container_job`: the setup script and its example config moved
   from `scripts/` to `container_deploy/`, where the repo commits its own config,
   `container_job.toml`. With no path given, the script reads that file, or else

@@ -1358,6 +1358,13 @@ FEATURES_COMMENT = (
 )
 NO_FEATURES_COMMENT = "# (the template declares no optional features)"
 
+# Features the template no longer has, with why. A child's .template.toml may
+# still name one: reading the config skips it instead of failing, and `update`
+# removes its line. Keep an entry for as long as old children may still name it.
+RETIRED_FEATURES: dict[str, str] = {
+    "contributing_guide": "CONTRIBUTING.md is now part of every project",
+}
+
 
 @dataclass(frozen=True)
 class ChildConfig:
@@ -1440,6 +1447,7 @@ def load_child_config(root: Path, manifest: Manifest) -> ChildConfig:
         raise ConfigError(f"{w}: [values] must all be strings")
 
     features = _table(raw.get("features", {}), f"{w}: [features]")
+    features = {k: v for k, v in features.items() if k not in RETIRED_FEATURES}
     _reject_unknown(features, manifest.features, f"{w}: [features]")
     if not all(isinstance(v, bool) for v in features.values()):
         raise ConfigError(f"{w}: [features] must all be booleans")
@@ -1578,6 +1586,52 @@ def with_feature_choices(text: str, features: dict[str, Feature], choices: dict[
     return (
         "\n".join([*lines[: start + 1], *section, *entries, *([""] if rest else []), *rest]) + "\n"
     )
+
+
+def without_retired_features(text: str) -> tuple[str, list[str]]:
+    """Return ``.template.toml`` text without the lines that set a retired feature.
+
+    Only ``name = ...`` lines inside the ``[features]`` table are removed. A
+    comment line right above one is removed with it, since `new` and `update`
+    write each feature's description there.
+
+    Args:
+        text: The config's current text.
+
+    Returns:
+        The new text, and the retired feature names that were removed.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    removed: list[str] = []
+    in_features = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_features = stripped == "[features]"
+        name = stripped.split("=", 1)[0].strip() if "=" in stripped else ""
+        if in_features and name in RETIRED_FEATURES:
+            removed.append(name)
+            if out and out[-1].lstrip().startswith("#") and out[-1] not in FEATURES_COMMENT:
+                out.pop()
+            continue
+        out.append(line)
+    return "\n".join(out), removed
+
+
+def drop_retired_features(cfg: ChildConfig) -> None:
+    """Remove retired features from a child's config file, and say why for each.
+
+    Args:
+        cfg: The child's config.
+    """
+    path = cfg.root / cfg.config
+    text, removed = without_retired_features(path.read_text("utf-8"))
+    if not removed:
+        return
+    path.write_text(text, "utf-8", newline="\n")
+    for name in removed:
+        print(f"removed from {cfg.config}: {name} ({RETIRED_FEATURES[name]})")
 
 
 def record_new_features(manifest: Manifest, cfg: ChildConfig, *, yes: bool) -> ChildConfig:
@@ -2311,6 +2365,7 @@ def cmd_update(args: argparse.Namespace, root: Path) -> int:
             f"{', ...' if len(dirty) > 5 else ''}); commit or stash them so the update is one "
             "reviewable diff, or pass --force"
         )
+    drop_retired_features(cfg)
     cfg = record_new_features(manifest, cfg, yes=args.yes)
     plan = build_plan(manifest, cfg, include_seed=args.seed)
     markers = [r.child_path for r in plan.results if r.status == "markers"]
