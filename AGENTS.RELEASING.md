@@ -5,7 +5,7 @@
   every step taken, only decisions and further action required.
 
 ## Commit
-- Review before writing commit messages: [AGENTS.COMMITTING.md](AGENTS.COMMITTING.md).
+- Read before committing: [CONTRIBUTING.md, Commits](CONTRIBUTING.md#commits).
 - Commit all untracked files.
 
 ## Refresh and audit dependencies

@@ -13,7 +13,7 @@
 - Run tests as described in [AGENTS.TESTING.md](AGENTS.TESTING.md).
 
 ## Commit
-- Review before writing commit messages: [AGENTS.COMMITTING.md](AGENTS.COMMITTING.md).
+- Read before committing: [CONTRIBUTING.md, Commits](CONTRIBUTING.md#commits).
 - Commit all untracked files.
 
 ## Completing the worktree
@@ -22,8 +22,8 @@ When the user says the worktree is ready to close, your job is to leave it in
 this state:
 
 **1. Commit everything**
-Commit all files in logical units according to instructions in:
-[AGENTS.COMMITTING.md](AGENTS.COMMITTING.md).
+Commit all files in logical units according to the rules in
+[CONTRIBUTING.md, Commits](CONTRIBUTING.md#commits).
 
 **2. Write the PR description to `.local/PR.md`**
 - **`.local/PR.md` must open with fenced front-matter that sets the PR title.**

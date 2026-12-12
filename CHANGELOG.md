@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `ascii_only` setting)
 - `scripts/wait_for_ci.py`, which waits for every GitHub Actions job on a
   pushed commit and reports the result in its exit code. It reads GitHub
-  through gh, or signed out for public repositories. `AGENTS.COMMITTING.md`
-  tells agents to run it after every push.
+  through gh, or signed out for public repositories. `CONTRIBUTING.md`
+  requires every job to pass after a push.
 - `container_job`: a repo can run several jobs. They share the repo's one
   image and differ in schedule, arguments and identity. A job added later
   starts on the image the others already run.
@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The commit rules moved from `AGENTS.COMMITTING.md` into a Commits section of
+  `CONTRIBUTING.md`, for people and agents alike. They ask for small atomic
+  commits and say what a message should hold. Agents no longer stop for
+  approval before each commit. `update` deletes `AGENTS.COMMITTING.md`.
 - `CONTRIBUTING.md` is part of every project. The `contributing_guide` option
   is gone: `update` removes it from `.template.toml` and says why.
 - **Breaking:** `container_job`: the setup script and its example config moved

@@ -89,8 +89,8 @@ detect-secrets scan > .secrets.baseline
 - Agents should NEVER attempt to audit (users only), or modify the `.secrets.baseline`
   file directly.
 
-## Commit Messages
-Review before writing commit messages: [AGENTS.COMMITTING.md](AGENTS.COMMITTING.md).
+## Commits
+Read before committing: [CONTRIBUTING.md, Commits](CONTRIBUTING.md#commits).
 
 ## Testing
 For instructions on writing and running tests: [AGENTS.TESTING.md](AGENTS.TESTING.md).
