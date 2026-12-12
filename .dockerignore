@@ -12,6 +12,7 @@
 container_deploy
 .mypy_cache
 .pytest_cache
+.coverage*
 .ruff_cache
 **/__pycache__
 **/*.pyc

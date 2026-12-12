@@ -142,6 +142,8 @@ markers = [
 [tool.coverage.run]
 # Also measure the Python child processes the tests start.
 patch = ["subprocess"]
+# Keep the per-process data files out of the repo root.
+data_file = ".coverage-data/.coverage"
 
 [tool.ruff]
 line-length = 100
